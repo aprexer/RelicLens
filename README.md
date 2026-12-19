@@ -4,7 +4,7 @@
 
 It's built for people playing the Windows version of Warframe on a Mac through CrossOver. Overwolf (and with it AlecaFrame) doesn't run on macOS, and WFInfo is Windows-only, so Mac players have had nothing like them. RelicLens fills that gap with a native Mac app.
 
-> **Status: early release (v1.1).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
+> **Status: early release (v1.2).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
 
 ---
 
@@ -86,7 +86,7 @@ RelicLens is built to stay within Warframe's rules. It works the same way WFInfo
 
 1. **Reads Warframe's own log file** (`EE.log`). The game writes a line to this text file when the reward screen opens. RelicLens watches for it the way a text editor would.
 2. **Takes screenshots** using macOS's ScreenCaptureKit, the same system the built-in screenshot tool uses, and reads the text with Apple's on-device Vision framework.
-3. **Downloads public price data** (see [Data sources](#data-sources)).
+3. **Downloads public price data** (see [Data sources](#data-sources)) and checks GitHub for RelicLens updates.
 
 **It never** reads or writes the game's memory, injects code, hooks into the game, modifies game files, or sends any input to the game. The overlay is a separate, click-through window that floats above the game.
 
@@ -116,6 +116,20 @@ cd RelicLens
 Or download the ZIP from GitHub, unzip it, and double-click **`build.command`** in Finder.
 
 The script compiles the app with Apple's Swift compiler, creates `RelicLens.app` in the same folder, signs it locally and opens it. Run it again any time to rebuild.
+
+### Updates
+RelicLens checks GitHub for new releases when it starts and every 6 hours. When one is out, an **Update to vX.Y** button appears in the panel and the ◆ menu. Click it and RelicLens:
+
+1. gets the new version from GitHub:
+   - if you installed with `git clone`, it moves your copy to the new release with git
+   - if you installed from a ZIP, it downloads the release's source code and replaces the old source files
+2. rebuilds itself with `build.command` and restarts.
+
+Your settings, debug files and price cache are kept. If the build fails, your current version stays in place and the reason is in `build.log`.
+
+It won't touch a git copy that has changes you haven't committed, is on a branch other than `main`, or is a fork. Update those with git yourself. You can turn off automatic checks in **About → Updates**.
+
+Versions 1.0 and 1.1 don't have the updater, so update those once by hand: run `git pull` in the RelicLens folder (or download the ZIP again), then `./build.command`.
 
 ### First launch: allow screen recording
 macOS will ask for permission to record the screen. RelicLens needs this to read the reward names.
@@ -162,6 +176,7 @@ By default it checks every 2 seconds. If your Mac is struggling, set a longer in
 | Rank | Works out each relic's value and ranks them for the chosen pick mode | `DataStore.swift` (`layout`) |
 | Show | Draws a transparent, click-through overlay over the game window | `Overlay.swift` |
 | Panel | The floating control panel | `ControlPanel.swift` |
+| Update | Checks GitHub Releases, pulls the new source and rebuilds | `Updater.swift` |
 | Data | Loads, caches and refreshes prices and relic tables | `DataStore.swift` |
 
 Price data is cached in `~/Library/Application Support/RelicLens/`. The last screenshot and the text read from it are saved to a `debug` folder next to the app, for troubleshooting.
@@ -172,6 +187,8 @@ Price data is cached in `~/Library/Application Support/RelicLens/`. The last scr
 
 - **Prices and relic tables:** the public [WFInfo](https://github.com/WFCD/WFinfo) data feeds hosted by [Warframe Community Developers](https://github.com/WFCD) (`api.warframestat.us/wfinfo/prices` and `/wfinfo/filtered_items`). Prices are averages from [warframe.market](https://warframe.market).
 - **Relic drop chances:** the standard per-item chances for each refinement level (for example, Radiant: rare 10%, each uncommon 20%, each common 16.67%).
+
+- **Updates:** RelicLens asks GitHub's public API for the latest release of `Aprexer/RelicLens`. Nothing about you or your game is sent.
 
 Market prices are averages and can be manipulated on low-volume items. Check live orders before a big trade.
 
@@ -188,6 +205,7 @@ Market prices are averages and can be manipulated on low-volume items. Check liv
 | A relic is labelled with the wrong name | Open the **Last scan** tab and click **Show debug files**. Attach both files to an issue. |
 | Wrong or missing items | Open the **Last scan** tab and click **Show debug files**. Attach `last_scan.png` and `last_scan.txt` to an issue. |
 | Prices say "couldn't download" | Check your internet connection. The last downloaded prices are used until the download works again. |
+| Update says it can't run | Read the message in **About → Updates**. Usually the folder has your own changes, or the Xcode Command Line Tools are missing (`xcode-select --install`). |
 
 ---
 

@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             DataStore.shared.start()
             Engine.shared.start()
+            Updater.shared.start()
             ControlPanel.shared.show()
         }
     }

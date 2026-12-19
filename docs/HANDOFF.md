@@ -8,6 +8,7 @@ This picks up from a long chat session that built RelicLens from scratch. Everyt
 |---|---|
 | v1.0 (reward-screen prices) | Built, tested in a real fissure, **pushed to GitHub** |
 | v1.1 (live relic labels, pick advisor, odds card, control panel) | Built and running on Ben's Mac, relic labels confirmed working in-game. **Pushed to GitHub and tagged `v1.1`** (19 Dec 2026). No GitHub Release created yet. |
+| v1.2 (updater) | **Released** 19 Dec 2026: tag `v1.2` + GitHub Release (the first Release; updater checks Releases only). |
 | README for v1.1 | Updated (still marked "early release") |
 | Git | This folder is connected to `Aprexer/RelicLens` (`main`). Repo-local identity: `Aprexer <Aprexer@users.noreply.github.com>`, same as v1.0. |
 | Roadmap | Written: `docs/ROADMAP.md` (also as a Claude doc: https://claude.ai/artifact/Bm5z9BDeLkZsoEFyWY8tK7) |
@@ -18,7 +19,19 @@ This picks up from a long chat session that built RelicLens from scratch. Everyt
 1. **Ask Ben to confirm v1.1 works** (including the S18 label above): relic labels appear automatically on the Void Relics screen, update when scrolling, "#1 USE THIS" shows on the cheapest relic, clicking a relic shows the odds card, ⌃⌥O toggles the control panel.
 2. ~~Update README.md for v1.1.~~ Done. Remove the "early release" wording only once Ben has run several fissures without misreads.
 3. ~~Commit and push v1.1, tag `v1.1`.~~ Done 19 Dec 2026, published before Ben re-tested the S18 fix in-game (his call).
-4. **Start Phase 1 or Phase 2** from the roadmap (Ben's priority is relic value and trading; Phase 2 inventory is the safe route to his full inventory).
+4. ~~Release v1.2 with the updater.~~ Done 19 Dec 2026.
+5. **Start Phase 1 or Phase 2** from the roadmap (Ben's priority is relic value and trading; Phase 2 inventory is the safe route to his full inventory).
+
+## Updater (released in v1.2)
+
+`Sources/Updater.swift`, plus UI in the About tab (Updates section), a sidebar button and a ◆ menu item when an update exists.
+
+- Checks `api.github.com/repos/Aprexer/RelicLens/releases/latest` 10 s after launch and every 6 hours (toggle in About → Updates). 404 means no releases yet, v1.2 is the first published Release.
+- **Update** click: git checkout (clean, on `main`, origin is Aprexer/RelicLens over https or ssh) → `git fetch --tags` + `git merge --ff-only <tag>`. No `.git` → downloads `/tarball/<tag>`, replaces the source files (keeps `RelicLens.app`, `build/`, `debug/`, `build.log`). Then runs `build.command` in the background; the script kills and relaunches RelicLens.
+- Refuses dirty checkouts, other branches, forks, missing command line tools, and releases whose `Info.plist` version doesn't match the tag.
+- `build.command` now compiles before deleting the old app, so a failed build (including one started by the updater) leaves the working app in place.
+- Tested in scratch folders against the real GitHub repo: version maths, live release check, ZIP install v1.0 → v1.1, git install v1.0 → v1.1, all refusal cases, and a failed build keeping the old app. **Not tested end to end yet:** clicking Update in the app. That needs a Release newer than the running version, so the first real test is when v1.3 ships (or a scratch copy built with a lower version, but its build.command restarts the real app).
+- Ben's own folder is a clean git checkout on `main`, so the updater would update it too. It refuses while he has uncommitted changes.
 
 ## Fixes since the in-game v1.1 test
 

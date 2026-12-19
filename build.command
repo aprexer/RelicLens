@@ -11,8 +11,8 @@ exec > >(tee build.log) 2>&1
 
 echo "== Building RelicLens ($(date))"
 APP="RelicLens.app"
-rm -rf build "$APP"
-mkdir -p build "$APP/Contents/MacOS" "$APP/Contents/Resources"
+rm -rf build
+mkdir -p build
 
 xcrun -sdk macosx swiftc \
   -O -swift-version 5 -parse-as-library \
@@ -21,9 +21,13 @@ xcrun -sdk macosx swiftc \
   -o "build/RelicLens"
 STATUS=$?
 if [ $STATUS -ne 0 ]; then
-  echo "== BUILD FAILED (exit $STATUS)"
+  echo "== BUILD FAILED (exit $STATUS). The previous RelicLens.app was left in place."
   exit $STATUS
 fi
+
+# Only replace the app once the new build has compiled.
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp build/RelicLens "$APP/Contents/MacOS/RelicLens"
 cp Info.plist "$APP/Contents/Info.plist"

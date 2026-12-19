@@ -23,8 +23,13 @@ struct Badge: View {
 struct MenuContent: View {
     @EnvironmentObject var store: DataStore
     @EnvironmentObject var engine: Engine
+    @ObservedObject private var updater = Updater.shared
 
     var body: some View {
+        if let r = updater.available {
+            Button("Update available: \(r.tag)…") { ControlPanel.shared.showUpdates() }
+            Divider()
+        }
         Text(store.statusText)
         Text(engine.watchStatus)
         if !engine.hasScreenAccess {

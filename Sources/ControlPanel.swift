@@ -52,6 +52,19 @@ final class ControlPanel {
         panel?.orderFrontRegardless()
         panel?.makeKey()
     }
+
+    /// Opens the panel on the About tab, where updates are installed.
+    func showUpdates() {
+        PanelState.shared.tab = .about
+        show()
+    }
+}
+
+/// Which tab the panel shows, shared so the menu can open a specific tab.
+@MainActor
+final class PanelState: ObservableObject {
+    static let shared = PanelState()
+    @Published var tab: PanelTab = .overlay
 }
 
 enum PanelTab: String, CaseIterable, Identifiable {
@@ -76,7 +89,8 @@ enum PanelTab: String, CaseIterable, Identifiable {
 struct ControlPanelView: View {
     @EnvironmentObject var store: DataStore
     @EnvironmentObject var engine: Engine
-    @State private var tab: PanelTab = .overlay
+    @ObservedObject private var state = PanelState.shared
+    @ObservedObject private var updater = Updater.shared
 
     var body: some View {
         HStack(spacing: 0) {
@@ -90,18 +104,28 @@ struct ControlPanelView: View {
 
                 ForEach(PanelTab.allCases) { t in
                     Button {
-                        tab = t
+                        state.tab = t
                     } label: {
                         Label(t.rawValue, systemImage: t.icon)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 6)
                             .padding(.horizontal, 8)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(tab == t ? Color.accentColor.opacity(0.3) : Color.clear))
+                            .background(RoundedRectangle(cornerRadius: 6).fill(state.tab == t ? Color.accentColor.opacity(0.3) : Color.clear))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
                 Spacer()
+                if let r = updater.available {
+                    Button {
+                        state.tab = .about
+                    } label: {
+                        Label("Update to \(r.tag)", systemImage: "arrow.down.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.bottom, 6)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     StatusDot(ok: !store.relics.isEmpty, text: store.relics.isEmpty ? "No price data" : "Prices loaded")
                     StatusDot(ok: engine.watchStatus.hasPrefix("Watching"), text: engine.watchStatus.hasPrefix("Watching") ? "Watching Warframe" : "Log not found")
@@ -121,7 +145,7 @@ struct ControlPanelView: View {
             Divider()
 
             Group {
-                switch tab {
+                switch state.tab {
                 case .overlay: OverlaySettingsView()
                 case .relics: RelicsView()
                 case .prices: PricesView()
@@ -214,8 +238,71 @@ struct AboutView: View {
             Text("© 2026 Aprexer · GPL-3.0 · Not affiliated with Digital Extremes.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            Divider()
+            UpdatesBox()
             Spacer()
         }
         .padding(20)
+    }
+}
+
+struct UpdatesBox: View {
+    @ObservedObject private var updater = Updater.shared
+
+    private var statusText: String {
+        switch updater.phase {
+        case .idle: return "Not checked yet."
+        case .checking: return "Checking GitHub…"
+        case .noReleases: return "No releases have been published on GitHub yet."
+        case .upToDate:
+            let t = updater.lastChecked.map { DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short) } ?? ""
+            return "You're up to date (checked \(t))."
+        case .available:
+            return "Update downloads the new version from GitHub, rebuilds RelicLens on this Mac and restarts it. Your settings are kept."
+        case .working(let s), .failed(let s): return s
+        }
+    }
+
+    private var isError: Bool {
+        if case .failed = updater.phase { return true }
+        return false
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Updates").font(.headline)
+            HStack(spacing: 6) {
+                Text("You have version \(updater.currentVersion).")
+                if let r = updater.available {
+                    Text("\(r.title) is available.").bold().foregroundStyle(.yellow)
+                }
+            }
+            Text(statusText)
+                .font(.caption)
+                .foregroundStyle(isError ? Color.orange : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let r = updater.available, !r.notes.isEmpty {
+                ScrollView {
+                    Text(r.notes)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 110)
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.06)))
+            }
+            HStack {
+                if let r = updater.available {
+                    Button("Update to \(r.tag)") { updater.install() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(updater.isBusy)
+                    Button("Release notes on GitHub") { updater.openReleasePage() }
+                }
+                Button("Check now") { Task { await updater.check() } }
+                    .disabled(updater.isBusy)
+            }
+            Toggle("Check for updates automatically", isOn: $updater.autoCheck)
+        }
     }
 }

@@ -34,6 +34,7 @@ These are the reason the app is safe to use. Never break them, even if asked to 
 | `DataStore.swift` | Loads/caches WFInfo price + relic feeds, relic EV maths, radshare EV, pick-advisor ranking (`layout`), price search. |
 | `Overlay.swift` | Click-through overlay panel: reward cards, relic badges, relic detail (odds) card, messages. Level is above the CrossOver fullscreen shielding window. |
 | `Views.swift` | Menu content, Relics/Prices/Last scan/Settings views. |
+| `Updater.swift` | Checks GitHub Releases of `Aprexer/RelicLens`; on the user's click, fast-forwards a clean git checkout to the release tag (or downloads the source tarball for ZIP installs), then runs `build.command`, which restarts the app. |
 
 ## Key facts the code relies on
 
@@ -51,4 +52,5 @@ These are the reason the app is safe to use. Never break them, even if asked to 
 
 - Commit as `Aprexer`. Keep secrets, tokens, personal emails and debug screenshots out of git (see `.gitignore`).
 - When adding a feature, update `README.md` and `docs/HANDOFF.md`.
+- **Releasing:** bump `CFBundleShortVersionString` (and `CFBundleVersion`) in `Info.plist`, commit, tag `vX.Y` with the same number, push, then publish a GitHub Release from that tag. The updater only offers published, non-draft, non-pre-release Releases, and refuses one whose `Info.plist` version doesn't match its tag. A pushed tag alone ships nothing to users.
 - Test anything that touches the game on Ben's Mac before pushing a release. The Code tab can't see the game screen; ask Ben to test and read `debug/last_scan.*` for results.
