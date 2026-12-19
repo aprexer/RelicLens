@@ -1,0 +1,56 @@
+# Handoff: where RelicLens stands (19 Dec 2026)
+
+This picks up from a long chat session that built RelicLens from scratch. Everything below is the state at handoff.
+
+## Status at a glance
+
+| Area | State |
+|---|---|
+| v1.0 (reward-screen prices) | Built, tested in a real fissure, **pushed to GitHub** |
+| v1.1 (live relic labels, pick advisor, odds card, control panel) | Built and running on Ben's Mac, relic labels confirmed working in-game. **Pushed to GitHub and tagged `v1.1`** (19 Dec 2026). No GitHub Release created yet. |
+| README for v1.1 | Updated (still marked "early release") |
+| Git | This folder is connected to `Aprexer/RelicLens` (`main`). Repo-local identity: `Aprexer <Aprexer@users.noreply.github.com>`, same as v1.0. |
+| Roadmap | Written: `docs/ROADMAP.md` (also as a Claude doc: https://claude.ai/artifact/Bm5z9BDeLkZsoEFyWY8tK7) |
+
+## First things to do
+
+0. ~~Connect this folder to GitHub.~~ Done 19 Dec 2026 (`git init`, fetch, reset onto `origin/main`). The v1.1 work shows as uncommitted changes.
+1. **Ask Ben to confirm v1.1 works** (including the S18 label above): relic labels appear automatically on the Void Relics screen, update when scrolling, "#1 USE THIS" shows on the cheapest relic, clicking a relic shows the odds card, ⌃⌥O toggles the control panel.
+2. ~~Update README.md for v1.1.~~ Done. Remove the "early release" wording only once Ben has run several fissures without misreads.
+3. ~~Commit and push v1.1, tag `v1.1`.~~ Done 19 Dec 2026, published before Ben re-tested the S18 fix in-game (his call).
+4. **Start Phase 1 or Phase 2** from the roadmap (Ben's priority is relic value and trading; Phase 2 inventory is the safe route to his full inventory).
+
+## Fixes since the in-game v1.1 test
+
+- **Split relic codes** (`RelicMatcher.match`): OCR read "Lith S18 Relic" as "Lith S1 8 Relic", which matched the real relic **Lith S1**. The matcher now joins a digits-only word onto the code when that gives a real relic ("S1 8" → S18, "S 18" → S18). Tested with a scratch harness (12 cases). Rebuilt into the app on 19 Dec 2026 and included in v1.1. **Still to check in-game:** the S18 tile on the Lith page is labelled Lith S18.
+
+## Ben's setup (what the app has been tested on)
+
+- Apple Silicon MacBook, macOS 26, Xcode installed, Apple Development certificate in the keychain, Homebrew + Node installed.
+- Warframe (Steam version) in a CrossOver bottle named **Warframe**. Bottle settings that work: **D3DMetal**, **MSync on**, **DLSS off**, High Resolution Mode off.
+  - DirectX 12 in the Warframe launcher **crashes** on this setup: keep DX11.
+  - DXMT backend **wouldn't launch** the game: keep D3DMetal.
+  - In-game **Dynamic Resolution** fixed the stutter.
+- Warframe must be in **Borderless Fullscreen** for the overlay to show on top. v1.1 raised the overlay window level above CrossOver's fullscreen shielding window, which should make true fullscreen work too. **Untested.**
+- Ben also runs BlueStacks with a Clash of Clans bot in the background, which costs performance.
+
+## Lessons learned (don't repeat these)
+
+- **AlecaFrame/Overwolf can't run in CrossOver.** Tried in a duplicate bottle: the AlecaFrame installer, Overwolf's own installer, and Overwolf after installing real .NET Framework 4.8 all failed with "Failed to start application". The test bottle was deleted afterwards. The Linux workaround (`LordTalis/alecaframe-linux`) needs a patched Proton `ntdll.dll` plus Valve's pressure-vessel container, neither of which exists on macOS. Don't retry.
+- **Windows programs in CrossOver are invisible to Claude's computer-use tools.** Installers and the Warframe launcher can't be clicked by Claude; Ben has to click them.
+- **Rebuilding with a different signature drops the Screen Recording permission.** Now solved by signing with Ben's development certificate (see CLAUDE.md).
+- **Don't rely on CrossOver's menu bar "Bottle" menu** while a different bottle is selected on screen: it can target the wrong bottle. Use the buttons on the bottle's own page and check confirmation dialogs name the right bottle.
+- **Decompiling the official Warframe app to use its API was ruled out** (bannable for all users, and the API is likely protected by app attestation anyway). See CLAUDE.md rule 3.
+
+## Files in this folder that aren't part of the app
+
+- `setup-claude-code.command`, `claude-code-setup.log`: one-time setup used to install the Claude Code CLI. Safe to delete. Ignored by git.
+- `debug/`: last scan screenshot and OCR text. Ignored by git.
+- `build/`, `RelicLens.app`, `build.log`: build output. Ignored by git.
+
+## Ideas Ben asked for that aren't built yet
+
+- Inventory: his full inventory inside RelicLens (→ Phase 2 screen scan).
+- warframe.market: sign in, list items with one click, auto-remove or lower listings after a sale, notifications when something sells (→ Phases 3–4).
+- Record the screen during trades as proof (→ Phase 4, opt-in, saved locally only).
+- Everything AlecaFrame does, free for all Mac players.

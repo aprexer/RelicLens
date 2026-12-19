@@ -6,7 +6,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             DataStore.shared.start()
             Engine.shared.start()
+            ControlPanel.shared.show()
         }
+    }
+
+    /// Double-clicking RelicLens.app while it's already running brings the panel back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        Task { @MainActor in ControlPanel.shared.show() }
+        return true
     }
 }
 
@@ -22,12 +29,5 @@ struct RelicLensApp: App {
                 .environmentObject(store)
                 .environmentObject(engine)
         }
-
-        Window("RelicLens", id: "main") {
-            MainView()
-                .environmentObject(store)
-                .environmentObject(engine)
-        }
-        .defaultSize(width: 900, height: 600)
     }
 }

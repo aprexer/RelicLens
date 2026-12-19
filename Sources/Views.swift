@@ -23,7 +23,6 @@ struct Badge: View {
 struct MenuContent: View {
     @EnvironmentObject var store: DataStore
     @EnvironmentObject var engine: Engine
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Text(store.statusText)
@@ -35,12 +34,13 @@ struct MenuContent: View {
             Text(s)
         }
         Divider()
-        Button("Scan reward screen now   ⌃⌥R") { engine.scan(auto: false) }
+        Button("Scan screen now (rewards or relics)   ⌃⌥R") { engine.scan(auto: false) }
         Toggle("Auto-scan when rewards appear", isOn: $engine.autoScan)
-        Button("Open RelicLens…") {
-            openWindow(id: "main")
-            NSApp.activate(ignoringOtherApps: true)
+        Toggle("Live relic labels", isOn: $engine.liveRelics)
+        Picker("Recommend", selection: $engine.pickMode) {
+            ForEach(PickMode.allCases) { Text($0.short).tag($0) }
         }
+        Button("Open RelicLens panel   ⌃⌥O") { ControlPanel.shared.show() }
         Button("Refresh prices") { Task { await store.refresh() } }
         Divider()
         Button("Quit RelicLens") { NSApp.terminate(nil) }
@@ -157,13 +157,17 @@ struct RelicDetail: View {
                     }
                 }
 
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                     GridRow {
                         Text("Rarity").bold()
                         Text("Item").bold()
                         Text("Plat").bold()
                         Text("Ducats").bold()
                         Text("Sold 48h").bold()
+                        Text("Int").bold()
+                        Text("Exc").bold()
+                        Text("Fla").bold()
+                        Text("Rad").bold()
                     }
                     Divider()
                     ForEach(relic.drops, id: \.self) { d in
@@ -174,6 +178,9 @@ struct RelicDetail: View {
                             Text(fmtPlat(it?.plat)).monospacedDigit()
                             Text(it?.ducats.map(String.init) ?? "–").monospacedDigit()
                             Text(it?.volume.map(String.init) ?? "–").monospacedDigit()
+                            ForEach(Refinement.allCases) { r in
+                                Text(pct(r.chance(d.rarity))).monospacedDigit().foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -277,7 +284,7 @@ struct SettingsView: View {
                 Toggle("Auto-scan when the reward screen appears", isOn: $engine.autoScan)
                 Stepper("Overlay stays up for \(Int(engine.overlaySeconds)) seconds",
                         value: $engine.overlaySeconds, in: 5...60, step: 5)
-                LabeledContent("Manual hotkey", value: "Control-Option-R")
+                LabeledContent("Manual hotkey", value: "Control-Option-R (reward screen or relic picker)")
                 LabeledContent("Warframe log") {
                     Text(engine.logPathDisplay).textSelection(.enabled).lineLimit(2)
                 }

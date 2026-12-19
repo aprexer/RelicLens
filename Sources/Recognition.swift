@@ -19,22 +19,27 @@ struct RewardMatch: Identifiable, Sendable {
 enum OCR {
     /// Reads text with Apple's on-device Vision framework. Only the middle band of the
     /// screen is read, which is where the fissure reward names sit.
-    static func recognize(_ image: CGImage, customWords: [String]) throws -> [OCRLine] {
-        let top: CGFloat = 0.12
-        let bottom: CGFloat = 0.80
+    static func recognize(_ source: CGImage, customWords: [String], fullScreen: Bool = false,
+                          fast: Bool = false, maxWidth: Int? = nil) throws -> [OCRLine] {
+        var image = source
+        if let mw = maxWidth, source.width > mw, let small = downscale(source, width: mw) {
+            image = small
+        }
+        let top: CGFloat = fullScreen ? 0 : 0.12
+        let bottom: CGFloat = fullScreen ? 1 : 0.80
         let W = image.width
         let H = image.height
         let cropRect = CGRect(x: 0, y: Int(CGFloat(H) * top), width: W, height: Int(CGFloat(H) * (bottom - top)))
-        let crop = image.cropping(to: cropRect) ?? image
+        let crop = fullScreen ? image : (image.cropping(to: cropRect) ?? image)
         let usedTop: CGFloat = crop === image ? 0 : top
         let usedSpan: CGFloat = crop === image ? 1 : (bottom - top)
 
         let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = true
+        req.recognitionLevel = fast ? .fast : .accurate
+        req.usesLanguageCorrection = !fast
         req.recognitionLanguages = ["en-US"]
-        req.minimumTextHeight = 0.008
-        req.customWords = customWords
+        req.minimumTextHeight = fast ? 0.006 : 0.008
+        if !fast { req.customWords = customWords }
 
         try VNImageRequestHandler(cgImage: crop, options: [:]).perform([req])
         let obs = req.results ?? []
@@ -49,6 +54,47 @@ enum OCR {
                            height: bb.size.height * usedSpan)
             return OCRLine(text: s, rect: r)
         }
+    }
+
+    static func downscale(_ img: CGImage, width: Int) -> CGImage? {
+        let height = max(1, Int(Double(img.height) * Double(width) / Double(img.width)))
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
+    }
+}
+
+/// A tiny greyscale fingerprint of the screen, used to skip work when nothing has changed.
+enum Thumb {
+    static let w = 32
+    static let h = 20
+
+    static func make(_ img: CGImage) -> [UInt8] {
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return [] }
+        ctx.interpolationQuality = .low
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let data = ctx.data else { return [] }
+        let stride = ctx.bytesPerRow
+        let p = data.bindMemory(to: UInt8.self, capacity: stride * h)
+        var out = [UInt8]()
+        out.reserveCapacity(w * h)
+        for y in 0..<h {
+            for x in 0..<w { out.append(p[y * stride + x]) }
+        }
+        return out
+    }
+
+    /// Mean absolute difference, 0–255.
+    static func diff(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        guard a.count == b.count, !a.isEmpty else { return 255 }
+        var total = 0
+        for i in 0..<a.count { total += abs(Int(a[i]) - Int(b[i])) }
+        return Double(total) / Double(a.count)
     }
 }
 
@@ -155,5 +201,105 @@ enum Matcher {
 
         let top = results.sorted { $0.score > $1.score }.prefix(4)
         return top.sorted { $0.rect.midX < $1.rect.midX }
+    }
+}
+
+/// A relic name found on screen (relic selection screen, Void Relics menu, tooltips).
+struct RelicHit: Sendable {
+    let relicID: String
+    let refinement: Refinement?
+    let rect: CGRect
+}
+
+/// Finds relic names such as "AXI A1 RELIC [RADIANT]" in text read from the screen.
+enum RelicMatcher {
+    static let eras: [String: String] = ["LITH": "Lith", "MESO": "Meso", "NEO": "Neo", "AXI": "Axi", "REQUIEM": "Requiem"]
+    static let eraWords = ["Lith", "Meso", "Neo", "Axi", "Requiem", "Relic", "Intact", "Exceptional", "Flawless", "Radiant"]
+
+    static func tokens(_ s: String) -> [String] {
+        let cleaned = String(s.uppercased().map { c -> Character in
+            (c.isLetter || c.isNumber) ? c : " "
+        })
+        return cleaned.split(separator: " ").map(String.init)
+    }
+
+    static func era(for token: String) -> String? {
+        let fixed = String(token.map { c -> Character in
+            switch c {
+            case "1": return "I"
+            case "0": return "O"
+            case "5": return "S"
+            default: return c
+            }
+        })
+        if let e = eras[fixed] { return e }
+        for (k, v) in eras where k.count >= 4 {
+            if Matcher.lev(Array(k.utf8), Array(fixed.utf8)) <= 1 { return v }
+        }
+        return nil
+    }
+
+    static func code(from token: String, era: String) -> String? {
+        if era == "Requiem" {
+            let r = String(token.map { c -> Character in
+                (c == "1" || c == "L") ? "I" : c
+            })
+            return ["I", "II", "III", "IV"].contains(r) ? r : nil
+        }
+        guard token.count >= 2, token.count <= 4, var letter = token.first else { return nil }
+        switch letter {
+        case "0": letter = "O"
+        case "8": letter = "B"
+        case "5": letter = "S"
+        case "1": letter = "I"
+        default: break
+        }
+        let rest = String(token.dropFirst().map { c -> Character in
+            switch c {
+            case "I", "L", "|": return "1"
+            case "O", "D", "Q": return "0"
+            case "S": return "5"
+            case "B": return "8"
+            case "Z": return "2"
+            default: return c
+            }
+        })
+        guard rest.allSatisfy({ $0.isNumber }) else { return nil }
+        return "\(letter)\(rest)"
+    }
+
+    static func refinement(in toks: [String]) -> Refinement? {
+        Refinement.allCases.first { r in toks.contains(r.rawValue.uppercased()) }
+    }
+
+    static func match(lines: [OCRLine], relicIDs: Set<String>) -> [RelicHit] {
+        var hits: [RelicHit] = []
+        for l in lines {
+            let toks = tokens(l.text)
+            guard toks.count >= 2 else { continue }
+            for i in 0..<(toks.count - 1) {
+                guard let e = era(for: toks[i]) else { continue }
+                // OCR sometimes splits the code: "Lith S1 8" for S18, or "Lith S 18".
+                // If the next word is only digits and joining gives a real relic, prefer that,
+                // so S18 isn't mistaken for S1.
+                var ids: [String] = []
+                if e != "Requiem", i + 2 < toks.count, toks[i + 2].allSatisfy({ $0.isNumber }),
+                   let joined = code(from: toks[i + 1] + toks[i + 2], era: e) {
+                    ids.append("\(e) \(joined)")
+                }
+                if let c = code(from: toks[i + 1], era: e) { ids.append("\(e) \(c)") }
+                guard let id = ids.first(where: { relicIDs.contains($0) }) else { continue }
+                // Refinement can be on the same line or on a line just above/below it.
+                var ref = refinement(in: toks)
+                if ref == nil {
+                    for n in lines where abs(n.rect.midX - l.rect.midX) < 0.06 && abs(n.rect.minY - l.rect.minY) < 0.05 {
+                        if let r = refinement(in: tokens(n.text)) { ref = r; break }
+                    }
+                }
+                let dup = hits.contains { $0.relicID == id && abs($0.rect.midX - l.rect.midX) < 0.03 && abs($0.rect.midY - l.rect.midY) < 0.03 }
+                if !dup { hits.append(RelicHit(relicID: id, refinement: ref, rect: l.rect)) }
+            }
+        }
+        return hits
     }
 }

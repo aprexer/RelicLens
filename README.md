@@ -4,11 +4,36 @@
 
 It's built for people playing the Windows version of Warframe on a Mac through CrossOver. Overwolf (and with it AlecaFrame) doesn't run on macOS, and WFInfo is Windows-only, so Mac players have had nothing like them. RelicLens fills that gap with a native Mac app.
 
-> **Status: early release (v1.0).** Everything builds and runs, but reward-screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
+> **Status: early release (v1.1).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
 
 ---
 
 ## Features
+
+### Live relic labels and pick advisor
+Open the relic selection screen before a fissure, or the Void Relics screen in your Arsenal, and RelicLens labels every relic it can see. You don't need to press anything. The labels follow you as you scroll.
+
+Each label shows:
+
+- the relic's name and whether it's **VAULTED** or still **IN DROPS**
+- **"~X plat to crack"**: the higher of the relic's average drop value and its own market price, which is what you give up by opening it
+- its most valuable drop, with its price and its chance from Intact to Radiant
+- a colour, relative to the other relics on screen: **green** is cheap to burn, **yellow** is medium, **red** is valuable
+- a rank, with **#1 USE THIS** on the recommended relic
+
+Choose how relics are recommended:
+
+- **Cheap run** (default): recommends your least valuable relic, so you spend as little as possible and hope a squadmate opens something better. By default it never recommends a vaulted relic for this.
+- **Best crack**: recommends the relic with the highest average plat per crack.
+
+### Odds card
+Click a relic in-game and a card appears next to the game's own relic panel with:
+
+- all six drops with rarity, plat and ducats, sorted by value
+- each drop's chance at Intact and at Radiant
+- the average plat per crack for each refinement, and the radshare value
+- what the relic itself sells for
+- a short verdict, such as "Cheapest relic on screen: good one to burn"
 
 ### Reward screen prices
 When the Void Fissure reward screen appears, RelicLens reads the item names and floats a card under each reward with:
@@ -34,8 +59,24 @@ It triggers automatically when the reward screen opens. You can also press **Con
 - See average plat, 48-hour volume and ducats.
 - Use the **Live orders** button to open the item on warframe.market before a trade.
 
+### Control panel
+Press **Control-Option-O** to show or hide the RelicLens panel. It floats above the game, even in fullscreen, so you can change settings in the middle of a session. Its tabs:
+
+- **Overlay**: turn the relic labels and reward prices on or off, pick a recommendation mode, choose how often the screen is checked, and see the app's status
+- **Relics**: the relic browser
+- **Prices**: the price check
+- **Last scan**: what was read from the screen last time, for troubleshooting
+- **About**
+
 ### Menu bar app
-RelicLens lives in the menu bar (◆) and stays out of the way while you play.
+RelicLens lives in the menu bar (◆) and stays out of the way while you play. The panel opens when RelicLens starts, and again if you open the app while it's already running.
+
+### Hotkeys
+
+| Keys | What they do |
+|---|---|
+| **Control-Option-R** | Scan the screen now (reward screen or relic screen) |
+| **Control-Option-O** | Show or hide the control panel |
 
 ---
 
@@ -87,15 +128,24 @@ macOS will ask for permission to record the screen. RelicLens needs this to read
 
 ## Using it
 
-1. Open RelicLens. A ◆ appears in your menu bar.
-2. Play Warframe as normal. When a fissure reward screen opens, the price cards appear under each reward for 15 seconds. You can change how long in Settings.
-3. If the cards don't show up, press **Control-Option-R** while the reward screen is open.
-4. Open **◆ → Open RelicLens…** for the Relics, Prices, Last scan and Settings tabs.
+1. Open RelicLens. A ◆ appears in your menu bar and the control panel opens. Press **Control-Option-O** to hide it.
+2. Before a fissure, open the relic selection screen. Labels appear on every relic, and **#1 USE THIS** marks the recommended one. Click a relic to see its odds card.
+3. When the fissure reward screen opens, a price card appears under each reward for 15 seconds. You can change how long in the **Overlay** tab.
+4. If the labels or cards don't show up, press **Control-Option-R**.
 
 ### Tips
+- **Fullscreen.** Set Warframe to **Borderless Fullscreen**. That's the tested setup. RelicLens also tries to draw above true fullscreen, but that hasn't been tested yet.
 - **Item Labels.** Make sure item names are visible on the reward screen.
-- **Fullscreen.** If the overlay doesn't appear above fullscreen Warframe, switch the game to **borderless windowed** mode.
-- **Fresh prices.** Prices update every 2 hours. Use **Refresh prices** in the menu to update them now.
+- **Fresh prices.** Prices update every 2 hours. Use **Refresh prices** in the menu or the Overlay tab to update them now.
+
+### Performance
+RelicLens is built to stay light on the game:
+
+- It only looks at the screen while Warframe is the app in front.
+- It skips the screen check when the picture hasn't changed.
+- It runs a quick, cheap read first, and only does a full text read when a relic screen is actually open.
+
+By default it checks every 2 seconds. If your Mac is struggling, set a longer interval in the **Overlay** tab, or turn off the live labels and press **Control-Option-R** when you need them.
 
 ---
 
@@ -103,11 +153,15 @@ macOS will ask for permission to record the screen. RelicLens needs this to read
 
 | Step | What happens | Code |
 |---|---|---|
-| Detect | Watches `EE.log` for `Pause countdown done` / `Got rewards` | `Engine.swift` (`LogWatcher`) |
+| Detect rewards | Watches `EE.log` for `Pause countdown done` / `Got rewards` | `Engine.swift` (`LogWatcher`) |
+| Detect relic screens | While Warframe is in front, checks the screen every few seconds and skips unchanged frames | `Engine.swift` (`LiveScanner`) |
 | Capture | Screenshots the window titled "Warframe", or the main display if it can't find one | `Capture.swift` |
-| Read | Apple Vision reads text from the middle band of the screen | `Recognition.swift` (`OCR`) |
-| Match | Groups text into one column per reward card and fuzzy-matches it against every known relic reward | `Recognition.swift` (`Matcher`) |
+| Read | Apple Vision reads the text: the middle band for rewards, the whole window for relic screens | `Recognition.swift` (`OCR`) |
+| Match rewards | Groups text into one column per reward card and fuzzy-matches it against every known relic reward | `Recognition.swift` (`Matcher`) |
+| Match relics | Finds relic names such as "Lith K12 Relic" and fixes common misreads (O/0, split numbers) | `Recognition.swift` (`RelicMatcher`) |
+| Rank | Works out each relic's value and ranks them for the chosen pick mode | `DataStore.swift` (`layout`) |
 | Show | Draws a transparent, click-through overlay over the game window | `Overlay.swift` |
+| Panel | The floating control panel | `ControlPanel.swift` |
 | Data | Loads, caches and refreshes prices and relic tables | `DataStore.swift` |
 
 Price data is cached in `~/Library/Application Support/RelicLens/`. The last screenshot and the text read from it are saved to a `debug` folder next to the app, for troubleshooting.
@@ -127,9 +181,11 @@ Market prices are averages and can be manipulated on low-volume items. Check liv
 
 | Problem | Fix |
 |---|---|
-| "EE.log not found" | Launch Warframe at least once in CrossOver, then open **Settings → Find EE.log again**. |
-| Nothing happens on the reward screen | Check that Screen Recording is allowed (Settings tab), then press **Control-Option-R**. |
-| Overlay doesn't appear over the game | Switch Warframe to borderless windowed mode. |
+| "EE.log not found" | Launch Warframe at least once in CrossOver, then click **Find EE.log again** in the **Overlay** tab. |
+| Nothing happens on the reward screen | Check the status dots at the bottom left of the panel. If screen access is missing, allow Screen Recording, then press **Control-Option-R**. |
+| No labels on the relic screen | Make sure **Label relics automatically** is on in the **Overlay** tab and Warframe is the app in front, or press **Control-Option-R**. |
+| Overlay doesn't appear over the game | Switch Warframe to **Borderless Fullscreen**. |
+| A relic is labelled with the wrong name | Open the **Last scan** tab and click **Show debug files**. Attach both files to an issue. |
 | Wrong or missing items | Open the **Last scan** tab and click **Show debug files**. Attach `last_scan.png` and `last_scan.txt` to an issue. |
 | Prices say "couldn't download" | Check your internet connection. The last downloaded prices are used until the download works again. |
 
@@ -137,11 +193,16 @@ Market prices are averages and can be manipulated on low-volume items. Check liv
 
 ## Roadmap
 
+- [x] Reward screen prices (v1.0)
+- [x] Live relic labels, pick advisor, odds card and control panel (v1.1)
+- [ ] Where to farm each relic, ducat mode for Baro Ki'Teer, price alerts as Mac notifications
+- [ ] Inventory from scanning the in-game Inventory screen, and a set manager
+- [ ] warframe.market sign-in and one-click listings (waiting on an OAuth client from warframe.market)
 - [ ] Test on more resolutions and UI scales
-- [ ] Ducat-value mode, to pick the highest ducats for Baro trades
-- [ ] Owned-count tracking (entered manually, or read from screenshots of your inventory)
 - [ ] Signed, notarised download
 - [ ] Support for non-English game languages
+
+The full plan is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 Contributions are welcome. Open an issue or a pull request.
 

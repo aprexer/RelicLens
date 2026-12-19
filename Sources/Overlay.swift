@@ -1,14 +1,22 @@
 import AppKit
 import SwiftUI
 
+/// Window level that sits above fullscreen games (which cover the display with a
+/// "shielding" window), so the overlay and control panel stay visible.
+let aboveFullscreenLevel = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
+
 /// A transparent, click-through window drawn on top of the game. It never sends anything
 /// to Warframe; it's just a picture floating above it.
 @MainActor
 final class OverlayController {
     static let shared = OverlayController()
 
+    enum Mode { case none, rewards, relics, message }
+
     private var panel: NSPanel?
+    private var host: NSHostingView<AnyView>?
     private var generation = 0
+    private(set) var mode: Mode = .none
 
     static func appKitRect(_ cg: CGRect) -> NSRect {
         let mainHeight = NSScreen.screens.first?.frame.height ?? cg.maxY
@@ -16,46 +24,70 @@ final class OverlayController {
     }
 
     func show(matches: [RewardMatch], frame cg: CGRect, seconds: Double) {
-        present(AnyView(OverlayView(matches: matches)), in: Self.appKitRect(cg), seconds: seconds)
+        present(AnyView(OverlayView(matches: matches)), in: Self.appKitRect(cg), seconds: seconds, mode: .rewards)
+    }
+
+    /// Relic labels. `seconds == nil` keeps them up until the live scanner removes them.
+    func showRelics(grid: [RelicSpot], selected: RelicDetailInfo?, frame cg: CGRect, showDetail: Bool, seconds: Double?) {
+        let view = AnyView(RelicOverlayView(spots: grid, detail: showDetail ? selected : nil))
+        present(view, in: Self.appKitRect(cg), seconds: seconds, mode: .relics)
     }
 
     func showMessage(_ text: String, seconds: Double) {
         let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let rect = NSRect(x: screen.midX - 280, y: screen.maxY - 130, width: 560, height: 70)
-        present(AnyView(MessageView(text: text)), in: rect, seconds: seconds)
+        present(AnyView(MessageView(text: text)), in: rect, seconds: seconds, mode: .message)
     }
 
     func hide() {
         generation += 1
         panel?.orderOut(nil)
         panel = nil
+        host = nil
+        mode = .none
     }
 
-    private func present(_ view: AnyView, in rect: NSRect, seconds: Double) {
-        panel?.orderOut(nil)
-        let p = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = false
-        p.level = .screenSaver
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        p.ignoresMouseEvents = true
-        p.hidesOnDeactivate = false
-        p.contentView = NSHostingView(rootView: view)
-        p.setFrame(rect, display: true)
-        p.orderFrontRegardless()
-        panel = p
+    func hideRelics() {
+        if mode == .relics { hide() }
+    }
 
+    private func present(_ view: AnyView, in rect: NSRect, seconds: Double?, mode newMode: Mode) {
         generation += 1
         let gen = generation
+
+        if let p = panel, let h = host, p.frame == rect {
+            // Same place: just swap the content, so live updates don't flicker.
+            h.rootView = view
+            p.orderFrontRegardless()
+        } else {
+            panel?.orderOut(nil)
+            let p = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = false
+            p.level = aboveFullscreenLevel
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            p.ignoresMouseEvents = true
+            p.hidesOnDeactivate = false
+            let h = NSHostingView(rootView: view)
+            p.contentView = h
+            p.setFrame(rect, display: true)
+            p.orderFrontRegardless()
+            panel = p
+            host = h
+        }
+        mode = newMode
+
+        guard let seconds else { return }
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard let self, self.generation == gen else { return }
-            self.panel?.orderOut(nil)
-            self.panel = nil
+            self.hide()
         }
     }
 }
+
+// MARK: - Reward screen
 
 struct OverlayView: View {
     let matches: [RewardMatch]
@@ -119,6 +151,169 @@ struct RewardCard: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.8)))
         .overlay(RoundedRectangle(cornerRadius: 10)
             .stroke(isBest ? Color.yellow : Color.white.opacity(0.25), lineWidth: isBest ? 2.5 : 1))
+    }
+}
+
+// MARK: - Relic picker
+
+func tierColor(_ t: Int) -> Color {
+    switch t {
+    case 0: return Color(red: 0.35, green: 0.85, blue: 0.45)
+    case 1: return Color(red: 0.95, green: 0.80, blue: 0.30)
+    default: return Color(red: 0.95, green: 0.40, blue: 0.35)
+    }
+}
+
+func pct(_ p: Double) -> String {
+    let v = p * 100
+    return v.rounded() == v ? "\(Int(v))%" : String(format: "%.1f%%", v)
+}
+
+struct RelicOverlayView: View {
+    let spots: [RelicSpot]
+    let detail: RelicDetailInfo?
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                ForEach(spots) { s in
+                    RelicBadge(spot: s)
+                        .frame(width: 176)
+                        .position(x: min(max(s.rect.midX * geo.size.width, 92), geo.size.width - 92),
+                                  y: min(geo.size.height - 34, s.rect.maxY * geo.size.height + 32))
+                }
+                if let d = detail {
+                    let cardWidth: CGFloat = 330
+                    RelicDetailCard(info: d)
+                        .frame(width: cardWidth)
+                        .position(x: min(max(d.rect.midX * geo.size.width, cardWidth / 2 + 8), geo.size.width - cardWidth / 2 - 8),
+                                  y: min(max(d.rect.maxY * geo.size.height + 150, 160), geo.size.height - 160))
+                }
+            }
+        }
+    }
+}
+
+struct RelicBadge: View {
+    let spot: RelicSpot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 5) {
+                if spot.isPick {
+                    Text("#1 USE THIS")
+                        .font(.system(size: 9, weight: .heavy))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 4)
+                        .background(Capsule().fill(tierColor(0)))
+                } else {
+                    Text("#\(spot.rank)")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                Text(spot.name)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(spot.vaulted ? "VAULTED" : "IN DROPS")
+                    .font(.system(size: 8, weight: .heavy))
+                    .foregroundStyle(spot.vaulted ? Color.orange : Color.green)
+            }
+            Text("~\(String(format: "%.1f", spot.value)) plat to crack")
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .foregroundStyle(tierColor(spot.tier))
+            HStack(spacing: 3) {
+                Circle().fill(spot.bestRarity.color).frame(width: 5, height: 5)
+                Text("\(shortName(spot.bestName)) \(fmtPlat(spot.bestPlat)) · \(pct(spot.bestChanceIntact))→\(pct(spot.bestChanceRadiant))")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .font(.system(size: 9.5, weight: .medium))
+            .foregroundStyle(.white.opacity(0.85))
+        }
+        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.black.opacity(0.84)))
+        .overlay(RoundedRectangle(cornerRadius: 7)
+            .stroke(spot.isPick ? tierColor(0) : tierColor(spot.tier).opacity(0.45), lineWidth: spot.isPick ? 2.5 : 1))
+    }
+}
+
+struct RelicDetailCard: View {
+    let info: RelicDetailInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("\(info.name) Relic").font(.system(size: 14, weight: .bold))
+                if let r = info.refinement { Text(r.label).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)) }
+                Spacer()
+                Text(info.vaulted ? "VAULTED" : "IN DROPS")
+                    .font(.system(size: 9, weight: .heavy))
+                    .foregroundStyle(info.vaulted ? Color.orange : Color.green)
+            }
+            Text(info.verdict)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tierColor(0))
+
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 3) {
+                GridRow {
+                    Text("Item")
+                    Text("Plat").gridColumnAlignment(.trailing)
+                    Text("Int").gridColumnAlignment(.trailing)
+                    Text("Rad").gridColumnAlignment(.trailing)
+                    Text("Duc").gridColumnAlignment(.trailing)
+                }
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white.opacity(0.6))
+                ForEach(info.rows) { r in
+                    GridRow {
+                        HStack(spacing: 4) {
+                            Circle().fill(r.rarity.color).frame(width: 6, height: 6)
+                            Text(shortName(r.name)).lineLimit(1).minimumScaleFactor(0.7)
+                        }
+                        Text(r.plat.map { String(format: $0 >= 10 ? "%.0f" : "%.1f", $0) } ?? "–")
+                        Text(pct(r.chances[0]))
+                        Text(pct(r.chances[3]))
+                        Text(r.ducats.map(String.init) ?? "–")
+                    }
+                    .font(.system(size: 11))
+                }
+            }
+
+            Divider().overlay(Color.white.opacity(0.2))
+            HStack(spacing: 10) {
+                ForEach(0..<Refinement.allCases.count, id: \.self) { i in
+                    VStack(spacing: 0) {
+                        Text(String(Refinement.allCases[i].label.prefix(3)))
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.6))
+                        Text(String(format: "%.1f", info.evs[i]))
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                    }
+                }
+                VStack(spacing: 0) {
+                    Text("RADSHARE").font(.system(size: 8, weight: .bold)).foregroundStyle(.white.opacity(0.6))
+                    Text(String(format: "%.1f", info.evShare)).font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(.yellow)
+                }
+                Spacer()
+                if let p = info.relicPlat {
+                    VStack(spacing: 0) {
+                        Text("SELLS FOR").font(.system(size: 8, weight: .bold)).foregroundStyle(.white.opacity(0.6))
+                        Text(fmtPlat(p)).font(.system(size: 11, weight: .bold))
+                    }
+                }
+            }
+            Text("Average plat per crack by refinement")
+                .font(.system(size: 8))
+                .foregroundStyle(.white.opacity(0.5))
+        }
+        .foregroundStyle(.white)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.88)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
     }
 }
 

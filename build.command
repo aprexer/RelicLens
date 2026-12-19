@@ -1,6 +1,12 @@
 #!/bin/bash
 # Builds RelicLens.app from the Swift sources in this folder and opens it.
 cd "$(dirname "$0")" || exit 1
+# Only one build at a time.
+if ! mkdir .build.lock 2>/dev/null; then
+  echo "A build is already running."
+  exit 1
+fi
+trap 'rmdir .build.lock' EXIT
 exec > >(tee build.log) 2>&1
 
 echo "== Building RelicLens ($(date))"
@@ -21,7 +27,17 @@ fi
 
 cp build/RelicLens "$APP/Contents/MacOS/RelicLens"
 cp Info.plist "$APP/Contents/Info.plist"
-codesign --force --sign - "$APP" && echo "== Signed (ad-hoc)"
+# Sign with your Apple Development / Developer ID certificate if you have one, so macOS
+# keeps the Screen Recording permission between rebuilds. Otherwise sign ad-hoc.
+IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')"
+if [ -n "$IDENTITY" ]; then
+  codesign --force --sign "$IDENTITY" "$APP" && echo "== Signed with: $IDENTITY"
+else
+  # Ad-hoc, but tied to the bundle ID instead of this exact build, so macOS keeps
+  # the Screen Recording permission after rebuilds.
+  codesign --force --sign - -r='designated => identifier "com.ben.reliclens"' "$APP" \
+    && echo "== Signed (ad-hoc, stable identity)"
+fi
 
 pkill -x RelicLens 2>/dev/null
 sleep 1

@@ -3,3 +3,6 @@ RelicLens.app/
 build.log
 debug/
 .DS_Store
+.build.lock
+setup-claude-code.command
+claude-code-setup.log

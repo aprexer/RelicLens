@@ -12,9 +12,11 @@ struct CaptureResult {
 
 enum CaptureError: LocalizedError {
     case noDisplay
+    case noWarframeWindow
     var errorDescription: String? {
         switch self {
         case .noDisplay: return "No display found to capture"
+        case .noWarframeWindow: return "Warframe window not found"
         }
     }
 }
@@ -25,7 +27,7 @@ enum CaptureError: LocalizedError {
 enum Capturer {
     private static let browserNames = ["chrome", "safari", "firefox", "edge", "arc", "brave", "opera", "claude", "discord"]
 
-    static func capture() async throws -> CaptureResult {
+    static func capture(windowOnly: Bool = false) async throws -> CaptureResult {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let me = Bundle.main.bundleIdentifier
 
@@ -50,6 +52,7 @@ enum Capturer {
             let img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
             return CaptureResult(image: img, frame: win.frame, source: "Warframe window")
         }
+        if windowOnly { throw CaptureError.noWarframeWindow }
 
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
             throw CaptureError.noDisplay

@@ -61,6 +61,62 @@ struct Relic: Identifiable {
     let drops: [Drop]
 }
 
+enum PickMode: String, CaseIterable, Identifiable {
+    case cheap, best
+    var id: String { rawValue }
+    var short: String { self == .cheap ? "Cheap run" : "Best crack" }
+    var explanation: String {
+        switch self {
+        case .cheap: return "Recommends your least valuable relic, so you burn as little plat as possible and hope your squad opens something better."
+        case .best: return "Recommends the relic with the highest average plat per crack."
+        }
+    }
+}
+
+/// Everything a relic-picker label needs, worked out ahead of time.
+struct RelicSpot: Identifiable {
+    let id = UUID()
+    let name: String
+    let vaulted: Bool
+    let bestName: String
+    let bestPlat: Double?
+    let bestRarity: Rarity
+    let bestChanceIntact: Double
+    let bestChanceRadiant: Double
+    let refinement: Refinement?
+    let value: Double          // what cracking it "costs" you: max(average drop value, relic's own price)
+    let rank: Int              // 1 = recommended for the current pick mode
+    let isPick: Bool
+    let tier: Int              // 0 cheap (green), 1 medium (yellow), 2 valuable (red), relative to what's on screen
+    let rect: CGRect
+}
+
+struct DetailRow: Identifiable {
+    let id = UUID()
+    let rarity: Rarity
+    let name: String
+    let plat: Double?
+    let ducats: Int?
+    let chances: [Double]      // intact, exceptional, flawless, radiant
+}
+
+/// The card shown for the relic you've clicked on in-game.
+struct RelicDetailInfo {
+    let name: String
+    let vaulted: Bool
+    let refinement: Refinement?
+    let rows: [DetailRow]
+    let evs: [Double]          // intact, exceptional, flawless, radiant
+    let evShare: Double
+    let relicPlat: Double?
+    let verdict: String
+    let rect: CGRect
+}
+
+func shortName(_ n: String) -> String {
+    n.replacingOccurrences(of: " Blueprint", with: " BP")
+}
+
 struct IndexEntry: Sendable {
     let norm: [UInt8]
     let name: String
@@ -275,6 +331,93 @@ final class DataStore: ObservableObject {
 
     func relicPrice(_ r: Relic) -> Double? {
         priceMap["\(r.id) Relic"]?.plat
+    }
+
+    func bestDrop(_ r: Relic) -> Drop? {
+        r.drops.max { (items[$0.name]?.plat ?? -1) < (items[$1.name]?.plat ?? -1) }
+    }
+
+    /// What cracking this relic costs you: the higher of its average drop value and what
+    /// the relic itself sells for.
+    func relicValue(_ r: Relic, _ ref: Refinement?) -> Double {
+        max(ev(r, ref ?? .intact), relicPrice(r) ?? 0)
+    }
+
+    /// Splits the relics found on screen into the grid (labelled and ranked) and the one
+    /// currently selected in the game's side panel (shown as a detail card).
+    func layout(hits: [RelicHit], mode: PickMode, protectVaulted: Bool) -> (grid: [RelicSpot], selected: RelicDetailInfo?) {
+        let leftHits = hits.filter { $0.rect.midX < 0.62 }
+        let rightHits = hits.filter { $0.rect.midX >= 0.62 }
+        let gridHits = leftHits.count >= 2 ? leftHits : hits
+        let selectedHit = leftHits.count >= 2 ? rightHits.first : nil
+
+        // Rank each distinct relic on screen.
+        var values: [String: Double] = [:]
+        for h in gridHits {
+            guard let r = relicByID[h.relicID] else { continue }
+            values[h.relicID] = relicValue(r, h.refinement)
+        }
+        let ascending = values.keys.sorted { (values[$0] ?? 0) < (values[$1] ?? 0) }
+        let ordered = mode == .cheap ? ascending : Array(ascending.reversed())
+        var candidates = ordered
+        if mode == .cheap && protectVaulted {
+            let open = ordered.filter { !(relicByID[$0]?.vaulted ?? false) }
+            if !open.isEmpty { candidates = open + ordered.filter { relicByID[$0]?.vaulted ?? false } }
+        }
+        var rank: [String: Int] = [:]
+        for (i, id) in candidates.enumerated() { rank[id] = i + 1 }
+        var tier: [String: Int] = [:]
+        let n = max(ascending.count - 1, 1)
+        for (i, id) in ascending.enumerated() {
+            let f = Double(i) / Double(n)
+            tier[id] = ascending.count < 3 ? (i == 0 ? 0 : 2) : (f < 0.34 ? 0 : (f < 0.67 ? 1 : 2))
+        }
+
+        let grid: [RelicSpot] = gridHits.compactMap { h in
+            guard let r = relicByID[h.relicID] else { return nil }
+            let best = bestDrop(r)
+            let rk = rank[h.relicID] ?? 99
+            return RelicSpot(name: r.id,
+                             vaulted: r.vaulted,
+                             bestName: best?.name ?? "–",
+                             bestPlat: best.flatMap { items[$0.name]?.plat },
+                             bestRarity: best?.rarity ?? .common,
+                             bestChanceIntact: best.map { Refinement.intact.chance($0.rarity) } ?? 0,
+                             bestChanceRadiant: best.map { Refinement.radiant.chance($0.rarity) } ?? 0,
+                             refinement: h.refinement,
+                             value: values[h.relicID] ?? 0,
+                             rank: rk,
+                             isPick: rk == 1,
+                             tier: tier[h.relicID] ?? 1,
+                             rect: h.rect)
+        }
+
+        var detail: RelicDetailInfo?
+        if let s = selectedHit, let r = relicByID[s.relicID] {
+            let rows = r.drops
+                .map { d in
+                    DetailRow(rarity: d.rarity, name: d.name, plat: items[d.name]?.plat, ducats: items[d.name]?.ducats,
+                              chances: Refinement.allCases.map { $0.chance(d.rarity) })
+                }
+                .sorted { ($0.plat ?? -1) > ($1.plat ?? -1) }
+            let v = relicValue(r, s.refinement)
+            let verdict: String
+            if let rk = rank[r.id], !gridHits.isEmpty {
+                verdict = rk == 1
+                    ? (mode == .cheap ? "✓ Cheapest relic on screen: good one to burn" : "✓ Best relic on screen to crack")
+                    : "#\(rk) of \(rank.count) on screen for \(mode.short.lowercased())"
+            } else if v < 3 {
+                verdict = "Cheap to run"
+            } else if v < 10 {
+                verdict = "Medium value"
+            } else {
+                verdict = "Valuable: consider selling it or radsharing"
+            }
+            detail = RelicDetailInfo(name: r.id, vaulted: r.vaulted, refinement: s.refinement, rows: rows,
+                                     evs: Refinement.allCases.map { ev(r, $0) }, evShare: evShare(r, .radiant),
+                                     relicPlat: relicPrice(r), verdict: verdict, rect: s.rect)
+        }
+        return (grid, detail)
     }
 
     func searchPrices(_ query: String) -> [PriceRow] {
