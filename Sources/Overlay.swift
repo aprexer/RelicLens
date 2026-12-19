@@ -1,3 +1,6 @@
+// Click-through floating overlay: fissure reward cards (plat & ducat modes, owned/set tags),
+// relic badges, relic odds + where-to-farm card, riven grade/reroll card, and toast messages.
+
 import AppKit
 import SwiftUI
 
@@ -11,7 +14,7 @@ let aboveFullscreenLevel = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()
 final class OverlayController {
     static let shared = OverlayController()
 
-    enum Mode { case none, rewards, relics, message }
+    enum Mode { case none, rewards, relics, riven, message }
 
     private var panel: NSPanel?
     private var host: NSHostingView<AnyView>?
@@ -23,8 +26,10 @@ final class OverlayController {
         return NSRect(x: cg.minX, y: mainHeight - cg.maxY, width: cg.width, height: cg.height)
     }
 
-    func show(matches: [RewardMatch], frame cg: CGRect, seconds: Double) {
-        present(AnyView(OverlayView(matches: matches)), in: Self.appKitRect(cg), seconds: seconds, mode: .rewards)
+    func show(matches: [RewardMatch], mode pickMode: PickMode = .best, ducatPlatWarn: Double = 25,
+              frame cg: CGRect, seconds: Double) {
+        let view = OverlayView(matches: matches, pickMode: pickMode, ducatPlatWarn: ducatPlatWarn)
+        present(AnyView(view), in: Self.appKitRect(cg), seconds: seconds, mode: .rewards)
     }
 
     /// Relic labels. `seconds == nil` keeps them up until the live scanner removes them.
@@ -33,9 +38,15 @@ final class OverlayController {
         present(view, in: Self.appKitRect(cg), seconds: seconds, mode: .relics)
     }
 
+    func showRiven(primary: RivenGradeReport, candidate: RivenGradeReport?, valuation: RivenValuation?,
+                   frame cg: CGRect, seconds: Double) {
+        let view = AnyView(RivenOverlayView(primary: primary, candidate: candidate, valuation: valuation))
+        present(view, in: Self.appKitRect(cg), seconds: seconds, mode: .riven)
+    }
+
     func showMessage(_ text: String, seconds: Double) {
         let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let rect = NSRect(x: screen.midX - 280, y: screen.maxY - 130, width: 560, height: 70)
+        let rect = NSRect(x: screen.midX - 300, y: screen.maxY - 130, width: 600, height: 74)
         present(AnyView(MessageView(text: text)), in: rect, seconds: seconds, mode: .message)
     }
 
@@ -56,7 +67,6 @@ final class OverlayController {
         let gen = generation
 
         if let p = panel, let h = host, p.frame == rect {
-            // Same place: just swap the content, so live updates don't flicker.
             h.rootView = view
             p.orderFrontRegardless()
         } else {
@@ -91,22 +101,31 @@ final class OverlayController {
 
 struct OverlayView: View {
     let matches: [RewardMatch]
+    let pickMode: PickMode
+    let ducatPlatWarn: Double
 
     private var bestID: UUID? {
-        matches.max { a, b in
-            (a.item.plat ?? -1, a.item.ducats ?? 0) < (b.item.plat ?? -1, b.item.ducats ?? 0)
-        }?.id
+        DataStore.bestRewardID(matches: matches, mode: pickMode)
     }
 
     var body: some View {
+        let inv = InventoryStore.shared
+        let store = DataStore.shared
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 Color.clear
                 ForEach(matches) { m in
-                    RewardCard(match: m, isBest: m.id == bestID)
-                        .frame(width: min(240, geo.size.width / 4.6))
+                    let owned = inv.ownedCount(for: m.item.name)
+                    let setHint = inv.counts.isEmpty ? nil : inv.setHint(for: m.item.name, using: store)
+                    RewardCard(match: m,
+                               isBest: m.id == bestID,
+                               ducatMode: pickMode == .ducats,
+                               warnHighPlat: pickMode == .ducats && (m.item.plat ?? 0) >= ducatPlatWarn,
+                               ownedCount: owned,
+                               setHint: setHint)
+                        .frame(width: min(244, geo.size.width / 4.5))
                         .position(x: m.rect.midX * geo.size.width,
-                                  y: min(geo.size.height - 80, m.rect.maxY * geo.size.height + 75))
+                                  y: min(geo.size.height - 90, m.rect.maxY * geo.size.height + 82))
                 }
             }
         }
@@ -116,28 +135,61 @@ struct OverlayView: View {
 struct RewardCard: View {
     let match: RewardMatch
     let isBest: Bool
+    let ducatMode: Bool
+    let warnHighPlat: Bool
+    let ownedCount: Int
+    let setHint: String?
 
     var body: some View {
         let it = match.item
         VStack(spacing: 3) {
             if isBest {
-                Text("★ BEST PICK")
+                Text(ducatMode ? "★ BEST DUCATS" : "★ BEST PICK")
                     .font(.system(size: 11, weight: .heavy))
                     .foregroundStyle(.yellow)
             }
-            Text(fmtPlat(it.plat))
-                .font(.system(size: 22, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-            HStack(spacing: 8) {
-                Text("\(it.ducats.map(String.init) ?? "–") ducats")
-                Text("vol \(it.volume.map(String.init) ?? "–")")
+            if ducatMode {
+                Text("\(it.ducats.map(String.init) ?? "0") ducats")
+                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                HStack(spacing: 8) {
+                    Text(fmtPlat(it.plat))
+                    Text("vol \(it.volume.map(String.init) ?? "–")")
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.85))
+            } else {
+                Text(fmtPlat(it.plat))
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                HStack(spacing: 8) {
+                    Text("\(it.ducats.map(String.init) ?? "–") ducats")
+                    Text("vol \(it.volume.map(String.init) ?? "–")")
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.85))
             }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.white.opacity(0.85))
-            if it.vaulted {
-                Text("VAULTED")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.orange)
+            if warnHighPlat {
+                Text("⚠︎ SELL FOR PLAT (\(fmtPlat(it.plat)))")
+                    .font(.system(size: 9.5, weight: .heavy))
+                    .foregroundStyle(.red)
+            }
+            HStack(spacing: 6) {
+                if it.vaulted {
+                    Text("VAULTED")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.orange)
+                }
+                if ownedCount > 0 {
+                    Text("OWNED ×\(ownedCount)")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.cyan)
+                }
+                if let setHint {
+                    Text(setHint)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.green)
+                }
             }
             Text(it.name)
                 .font(.system(size: 10))
@@ -148,7 +200,7 @@ struct RewardCard: View {
         .padding(.vertical, 8)
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.8)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.84)))
         .overlay(RoundedRectangle(cornerRadius: 10)
             .stroke(isBest ? Color.yellow : Color.white.opacity(0.25), lineWidth: isBest ? 2.5 : 1))
     }
@@ -179,16 +231,16 @@ struct RelicOverlayView: View {
                 Color.clear
                 ForEach(spots) { s in
                     RelicBadge(spot: s)
-                        .frame(width: 176)
-                        .position(x: min(max(s.rect.midX * geo.size.width, 92), geo.size.width - 92),
+                        .frame(width: 178)
+                        .position(x: min(max(s.rect.midX * geo.size.width, 94), geo.size.width - 94),
                                   y: min(geo.size.height - 34, s.rect.maxY * geo.size.height + 32))
                 }
                 if let d = detail {
-                    let cardWidth: CGFloat = 330
+                    let cardWidth: CGFloat = 340
                     RelicDetailCard(info: d)
                         .frame(width: cardWidth)
                         .position(x: min(max(d.rect.midX * geo.size.width, cardWidth / 2 + 8), geo.size.width - cardWidth / 2 - 8),
-                                  y: min(max(d.rect.maxY * geo.size.height + 150, 160), geo.size.height - 160))
+                                  y: min(max(d.rect.maxY * geo.size.height + 165, 180), geo.size.height - 180))
                 }
             }
         }
@@ -221,9 +273,15 @@ struct RelicBadge: View {
                     .font(.system(size: 8, weight: .heavy))
                     .foregroundStyle(spot.vaulted ? Color.orange : Color.green)
             }
-            Text("~\(String(format: "%.1f", spot.value)) plat to crack")
-                .font(.system(size: 12, weight: .bold, design: .rounded))
-                .foregroundStyle(tierColor(spot.tier))
+            if spot.mode == .ducats {
+                Text("~\(Int(spot.ducatValue.rounded())) ducats · ~\(String(format: "%.1f", spot.value))p")
+                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.yellow)
+            } else {
+                Text("~\(String(format: "%.1f", spot.value)) plat to crack")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundStyle(tierColor(spot.tier))
+            }
             HStack(spacing: 3) {
                 Circle().fill(spot.bestRarity.color).frame(width: 5, height: 5)
                 Text("\(shortName(spot.bestName)) \(fmtPlat(spot.bestPlat)) · \(pct(spot.bestChanceIntact))→\(pct(spot.bestChanceRadiant))")
@@ -306,14 +364,116 @@ struct RelicDetailCard: View {
                     }
                 }
             }
-            Text("Average plat per crack by refinement")
-                .font(.system(size: 8))
-                .foregroundStyle(.white.opacity(0.5))
+            Text("Average plat per crack · Intact ducats ~\(Int((info.ducatEvs.first ?? 0).rounded()))")
+                .font(.system(size: 8.5))
+                .foregroundStyle(.white.opacity(0.55))
+
+            if !info.farmSources.isEmpty {
+                Divider().overlay(Color.white.opacity(0.18))
+                Text("Best places to farm")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.7))
+                ForEach(info.farmSources) { src in
+                    HStack(spacing: 4) {
+                        Text(src.place)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        if let ref = src.refinement {
+                            Text("(\(ref))").foregroundStyle(.yellow)
+                        }
+                        Spacer()
+                        Text(String(format: "%.1f%%", src.chance))
+                            .monospacedDigit()
+                            .foregroundStyle(.green)
+                    }
+                    .font(.system(size: 9.5))
+                }
+            }
         }
         .foregroundStyle(.white)
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.88)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.90)))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
+    }
+}
+
+// MARK: - Riven / Reroll Overlay (Phase 5)
+
+struct RivenOverlayView: View {
+    let primary: RivenGradeReport
+    let candidate: RivenGradeReport?
+    let valuation: RivenValuation?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("\(primary.weaponName) Riven")
+                    .font(.system(size: 15, weight: .bold))
+                Text(String(format: "Dispo %.2f", primary.disposition))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.7))
+                Spacer()
+                if let floor = valuation?.floorBuyout {
+                    Text("Unrolled ~\(floor)p")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                if let sim = valuation?.similarMedianPlat {
+                    Text("Similar ~\(sim)p")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.yellow)
+                }
+            }
+
+            if let candidate {
+                Text(RivenGrader.compareReroll(current: primary, candidate: candidate))
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.green)
+                HStack(alignment: .top, spacing: 14) {
+                    RivenGradeColumn(title: "CURRENT ROLL", report: primary)
+                    Divider().overlay(Color.white.opacity(0.2))
+                    RivenGradeColumn(title: "NEW ROLL", report: candidate)
+                }
+            } else {
+                RivenGradeColumn(title: "GRADE \(primary.overallGrade) (\(Int(primary.overallScore.rounded()))/100) — \(primary.summary)", report: primary)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(12)
+        .frame(width: candidate == nil ? 380 : 580)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.90)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.purple.opacity(0.7), lineWidth: 2))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, 46)
+    }
+}
+
+private struct RivenGradeColumn: View {
+    let title: String
+    let report: RivenGradeReport
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.system(size: 10, weight: .heavy)).foregroundStyle(.purple)
+                Spacer()
+                Text("\(report.overallGrade) · \(Int(report.overallScore.rounded()))")
+                    .font(.system(size: 12, weight: .heavy))
+                    .foregroundStyle(.yellow)
+            }
+            ForEach(report.gradedStats) { st in
+                HStack(spacing: 5) {
+                    Text(st.tierLetter)
+                        .font(.system(size: 10, weight: .heavy))
+                        .frame(width: 14)
+                        .foregroundStyle(st.isNegative ? (st.tierLetter == "S" ? .green : .red) : .yellow)
+                    Text(st.rawText)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -326,7 +486,7 @@ struct MessageView: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
-            .background(Capsule().fill(Color.black.opacity(0.82)))
+            .background(Capsule().fill(Color.black.opacity(0.84)))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

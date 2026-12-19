@@ -1,11 +1,14 @@
+// Settings (UserDefaults), LogWatcher (tails EE.log), Hotkey (Carbon: ⌃⌥R scan, ⌃⌥O panel),
+// LiveScanner (automatic relic labels, passive currency & opt-in trade detection), and manual scans.
+
 import Foundation
 import AppKit
 import Carbon.HIToolbox
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Watches Warframe's own log file (EE.log) for the line the game writes when the
-/// fissure reward screen appears. Reading a text file is all it does.
+/// Watches Warframe's own log file (EE.log) for fissure reward screen open/close lines.
+/// Reading a text file is all it does.
 @MainActor
 final class LogWatcher {
     private var timer: Timer?
@@ -13,12 +16,17 @@ final class LogWatcher {
     private var offset: UInt64 = 0
     private var partial = ""
     private var lastTrigger = Date.distantPast
+    private var lastCloseTrigger = Date.distantPast
     private var lastSearch = Date.distantPast
     private let onTrigger: () -> Void
+    private let onRewardClosed: () -> Void
     private let onStatus: (String, String) -> Void
 
-    init(onTrigger: @escaping () -> Void, onStatus: @escaping (String, String) -> Void) {
+    init(onTrigger: @escaping () -> Void,
+         onRewardClosed: @escaping () -> Void,
+         onStatus: @escaping (String, String) -> Void) {
         self.onTrigger = onTrigger
+        self.onRewardClosed = onRewardClosed
         self.onStatus = onStatus
     }
 
@@ -66,10 +74,17 @@ final class LogWatcher {
             let text = partial + String(decoding: data, as: UTF8.self)
             var lines = text.components(separatedBy: "\n")
             partial = lines.removeLast()
-            for l in lines where l.contains("Pause countdown done") || l.contains("Got rewards") {
-                if Date().timeIntervalSince(lastTrigger) > 6 {
-                    lastTrigger = Date()
-                    onTrigger()
+            for l in lines {
+                if l.contains("Pause countdown done") || l.contains("Got rewards") {
+                    if Date().timeIntervalSince(lastTrigger) > 6 {
+                        lastTrigger = Date()
+                        onTrigger()
+                    }
+                } else if l.contains("Relic timer closed") || l.contains("MatchingService::EndSession") {
+                    if Date().timeIntervalSince(lastCloseTrigger) > 4 {
+                        lastCloseTrigger = Date()
+                        onRewardClosed()
+                    }
                 }
             }
         } catch {
@@ -116,14 +131,14 @@ enum Hotkey {
 
 /// While the relic selection / Void Relics screen is open, keeps the relic labels up to date
 /// (including when you scroll). It only looks when Warframe is the app in front, skips work
-/// when the picture hasn't changed, and uses a quick low-cost read to check whether a relic
-/// screen is open before doing a full read.
+/// when the picture hasn't changed, and uses a quick low-cost read before doing a full read.
 @MainActor
 final class LiveScanner {
     static let shared = LiveScanner()
 
     private var loop: Task<Void, Never>?
     private var lastThumb: [UInt8] = []
+    private var lastTradeLoggedAt: Date = .distantPast
     private(set) var active = false
 
     func start() {
@@ -137,7 +152,6 @@ final class LiveScanner {
         }
     }
 
-    /// Forces a fresh read on the next tick (after a settings change).
     func refresh() {
         lastThumb = []
     }
@@ -150,7 +164,7 @@ final class LiveScanner {
 
     private func tick() async {
         let e = Engine.shared
-        guard e.liveRelics, !e.isScanning, Engine.isWarframeFrontmost() else {
+        guard (e.liveRelics || e.detectTrades), !e.isScanning, Engine.isWarframeFrontmost() else {
             if active { clear() }
             return
         }
@@ -165,21 +179,47 @@ final class LiveScanner {
         let store = DataStore.shared
         let ids = Set(store.relicByID.keys)
         let words = store.customWords + RelicMatcher.eraWords
+        let langs = e.gameLanguage.visionCodes
+        let fullIdx = store.fullGridIndex
+        let wantRelics = e.liveRelics
+        let wantTrades = e.detectTrades
         let img = cap.image
-        let hits: [RelicHit] = await Task.detached(priority: .utility) { () -> [RelicHit] in
-            guard let probe = try? OCR.recognize(img, customWords: [], fullScreen: true, fast: true, maxWidth: 1800) else { return [] }
-            let relicLines = probe.filter { $0.text.uppercased().contains("RELIC") }.count
-            if relicLines < 2 { return [] }
-            guard let lines = try? OCR.recognize(img, customWords: words, fullScreen: true, fast: false, maxWidth: 2600) else { return [] }
-            return RelicMatcher.match(lines: lines, relicIDs: ids)
+
+        let result = await Task.detached(priority: .utility) { () -> (hits: [RelicHit], currency: CurrencyReading?, trade: DetectedTrade?) in
+            guard let probe = try? OCR.recognize(img, customWords: [], fullScreen: true, fast: true, maxWidth: 1800, languages: langs) else {
+                return ([], nil, nil)
+            }
+            let cur = CurrencyMatcher.parse(lines: probe)
+            let relicLines = wantRelics ? probe.filter { RelicMatcher.containsProbeKeyword($0.text) }.count : 0
+            let looksLikeTrade = wantTrades && probe.contains { $0.text.uppercased().contains("ACCEPT TRADE") }
+
+            if relicLines < 2 && !looksLikeTrade {
+                return ([], cur, nil)
+            }
+            guard let lines = try? OCR.recognize(img, customWords: words, fullScreen: true, fast: false, maxWidth: 2600, languages: langs) else {
+                return ([], cur, nil)
+            }
+            let hits = relicLines >= 2 ? RelicMatcher.match(lines: lines, relicIDs: ids) : []
+            let detectedTrade = looksLikeTrade ? TradeScreenMatcher.detect(lines: lines, index: fullIdx) : nil
+            let accCur = CurrencyMatcher.parse(lines: lines) ?? cur
+            return (hits, accCur, detectedTrade)
         }.value
 
-        if hits.isEmpty {
+        if e.trackCurrency, let cur = result.currency {
+            TradeStore.shared.recordCurrency(cur)
+        }
+
+        if let tr = result.trade, tr.isConfirmationPrompt, Date().timeIntervalSince(lastTradeLoggedAt) > 25 {
+            lastTradeLoggedAt = Date()
+            e.handleDetectedTrade(tr, proofImage: img)
+        }
+
+        if result.hits.isEmpty {
             if active { clear() }
             return
         }
-        let (grid, selected) = store.layout(hits: hits, mode: e.pickMode, protectVaulted: e.protectVaulted)
-        if OverlayController.shared.mode == .rewards { return }   // don't cover a reward-screen overlay
+        let (grid, selected) = store.layout(hits: result.hits, mode: e.pickMode, protectVaulted: e.protectVaulted)
+        if OverlayController.shared.mode == .rewards { return }
         OverlayController.shared.showRelics(grid: grid, selected: selected, frame: cap.frame,
                                             showDetail: e.showDetailCard, seconds: nil)
         active = true
@@ -211,6 +251,41 @@ final class Engine: ObservableObject {
     @Published var showDetailCard: Bool {
         didSet { UserDefaults.standard.set(showDetailCard, forKey: "showDetailCard"); LiveScanner.shared.refresh() }
     }
+    @Published var ducatPlatWarn: Double {
+        didSet { UserDefaults.standard.set(ducatPlatWarn, forKey: "ducatPlatWarn") }
+    }
+    @Published var gameLanguage: GameLanguage {
+        didSet {
+            UserDefaults.standard.set(gameLanguage.rawValue, forKey: "gameLanguage")
+            Task { await DataStore.shared.setLanguage(gameLanguage) }
+            LiveScanner.shared.refresh()
+        }
+    }
+    @Published var playerIGN: String {
+        didSet { UserDefaults.standard.set(playerIGN, forKey: "playerIGN") }
+    }
+    @Published var countPickedRewards: Bool {
+        didSet { UserDefaults.standard.set(countPickedRewards, forKey: "countPickedRewards") }
+    }
+    @Published var autoAddPickedToInventory: Bool {
+        didSet { UserDefaults.standard.set(autoAddPickedToInventory, forKey: "autoAddPickedToInventory") }
+    }
+    @Published var trackCurrency: Bool {
+        didSet { UserDefaults.standard.set(trackCurrency, forKey: "trackCurrency") }
+    }
+    @Published var detectTrades: Bool {
+        didSet { UserDefaults.standard.set(detectTrades, forKey: "detectTrades") }
+    }
+    @Published var keepTradeProofs: Bool {
+        didSet { UserDefaults.standard.set(keepTradeProofs, forKey: "keepTradeProofs") }
+    }
+    @Published var tradeProofRetentionDays: Int {
+        didSet {
+            UserDefaults.standard.set(tradeProofRetentionDays, forKey: "tradeProofRetentionDays")
+            TradeStore.shared.pruneExpiredProofs(retentionDays: tradeProofRetentionDays)
+        }
+    }
+
     @Published var watchStatus = "Starting…"
     @Published var logPathDisplay = "Not found yet"
     @Published var lastMatches: [RewardMatch] = []
@@ -221,11 +296,30 @@ final class Engine: ObservableObject {
 
     private(set) var isScanning = false
     private var watcher: LogWatcher?
+    private var activeFissureRewards: [RewardMatch] = []
+    private var lastPickedCandidate: (item: RewardItem, note: String)?
+    private var pickPollTask: Task<Void, Never>?
 
     init() {
         let d = UserDefaults.standard
-        d.register(defaults: ["autoScan": true, "overlaySeconds": 15.0, "liveRelics": true, "liveInterval": 2.0,
-                              "pickMode": PickMode.cheap.rawValue, "protectVaulted": true, "showDetailCard": true])
+        d.register(defaults: [
+            "autoScan": true,
+            "overlaySeconds": 15.0,
+            "liveRelics": true,
+            "liveInterval": 2.0,
+            "pickMode": PickMode.cheap.rawValue,
+            "protectVaulted": true,
+            "showDetailCard": true,
+            "ducatPlatWarn": 25.0,
+            "gameLanguage": GameLanguage.en.rawValue,
+            "playerIGN": "",
+            "countPickedRewards": false,
+            "autoAddPickedToInventory": false,
+            "trackCurrency": true,
+            "detectTrades": false,
+            "keepTradeProofs": false,
+            "tradeProofRetentionDays": 14
+        ])
         _autoScan = Published(initialValue: d.bool(forKey: "autoScan"))
         _overlaySeconds = Published(initialValue: d.double(forKey: "overlaySeconds"))
         _liveRelics = Published(initialValue: d.bool(forKey: "liveRelics"))
@@ -233,6 +327,15 @@ final class Engine: ObservableObject {
         _pickMode = Published(initialValue: PickMode(rawValue: d.string(forKey: "pickMode") ?? "") ?? .cheap)
         _protectVaulted = Published(initialValue: d.bool(forKey: "protectVaulted"))
         _showDetailCard = Published(initialValue: d.bool(forKey: "showDetailCard"))
+        _ducatPlatWarn = Published(initialValue: d.double(forKey: "ducatPlatWarn"))
+        _gameLanguage = Published(initialValue: GameLanguage(rawValue: d.string(forKey: "gameLanguage") ?? "") ?? .en)
+        _playerIGN = Published(initialValue: d.string(forKey: "playerIGN") ?? "")
+        _countPickedRewards = Published(initialValue: d.bool(forKey: "countPickedRewards"))
+        _autoAddPickedToInventory = Published(initialValue: d.bool(forKey: "autoAddPickedToInventory"))
+        _trackCurrency = Published(initialValue: d.bool(forKey: "trackCurrency"))
+        _detectTrades = Published(initialValue: d.bool(forKey: "detectTrades"))
+        _keepTradeProofs = Published(initialValue: d.bool(forKey: "keepTradeProofs"))
+        _tradeProofRetentionDays = Published(initialValue: max(1, d.integer(forKey: "tradeProofRetentionDays")))
     }
 
     static func isWarframeFrontmost() -> Bool {
@@ -247,6 +350,7 @@ final class Engine: ObservableObject {
         Hotkey.register()
         LiveScanner.shared.start()
         restartWatcher()
+        TradeStore.shared.pruneExpiredProofs(retentionDays: tradeProofRetentionDays)
         if !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
         }
@@ -258,6 +362,8 @@ final class Engine: ObservableObject {
         let w = LogWatcher(onTrigger: { [weak self] in
             guard let self, self.autoScan else { return }
             self.scan(auto: true)
+        }, onRewardClosed: { [weak self] in
+            self?.commitPickedFissureReward()
         }, onStatus: { [weak self] path, status in
             self?.logPathDisplay = path
             self?.watchStatus = status
@@ -295,6 +401,174 @@ final class Engine: ObservableObject {
         return best?.0
     }
 
+    // MARK: Picked Fissure Reward Tracking (T-009)
+
+    private func startPickPolling(matches: [RewardMatch], initialLines: [OCRLine]) {
+        pickPollTask?.cancel()
+        activeFissureRewards = matches
+        lastPickedCandidate = nil
+        guard countPickedRewards, !matches.isEmpty else { return }
+
+        let effectiveIGN = playerIGN.isEmpty ? MarketStore.shared.profile?.ingameName : playerIGN
+        if let picked = RewardPickMatcher.detectPicked(lines: initialLines, matches: matches, playerIGN: effectiveIGN) {
+            lastPickedCandidate = (picked.item, matches.count == 1 ? "Solo reward" : "Matched IGN")
+        }
+
+        // Re-check a couple of times during the countdown after the player clicks a card.
+        let langs = gameLanguage.visionCodes
+        pickPollTask = Task { @MainActor [weak self] in
+            for delay in [4.5, 8.5] {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                if Task.isCancelled { return }
+                guard let self, !self.activeFissureRewards.isEmpty,
+                      let cap = try? await Capturer.capture(windowOnly: true) else { continue }
+                let img = cap.image
+                let lines = try? await Task.detached(priority: .utility) {
+                    try OCR.recognize(img, customWords: [], fullScreen: false, fast: false, maxWidth: 2200, languages: langs)
+                }.value
+                if let lines, let picked = RewardPickMatcher.detectPicked(lines: lines, matches: self.activeFissureRewards, playerIGN: effectiveIGN) {
+                    self.lastPickedCandidate = (picked.item, self.activeFissureRewards.count == 1 ? "Solo reward" : "Matched IGN")
+                }
+            }
+        }
+    }
+
+    private func commitPickedFissureReward() {
+        pickPollTask?.cancel()
+        defer {
+            activeFissureRewards = []
+            lastPickedCandidate = nil
+        }
+        guard countPickedRewards, !activeFissureRewards.isEmpty else { return }
+        if let cand = lastPickedCandidate {
+            InventoryStore.shared.recordFissurePick(item: cand.item,
+                                                    autoAdd: autoAddPickedToInventory,
+                                                    sourceNote: cand.note)
+        } else if let bestID = DataStore.bestRewardID(matches: activeFissureRewards, mode: pickMode),
+                  let best = activeFissureRewards.first(where: { $0.id == bestID }) {
+            // When IGN wasn't matched on screen, record as estimated best pick without auto-incrementing inventory.
+            InventoryStore.shared.recordFissurePick(item: best.item,
+                                                    autoAdd: false,
+                                                    sourceNote: "Estimated (set IGN to verify)")
+        }
+    }
+
+    func handleDetectedTrade(_ tr: DetectedTrade, proofImage: CGImage?) {
+        TradeStore.shared.recordTrade(partner: tr.partner ?? "Unknown",
+                                      itemsGiven: tr.itemsOffered,
+                                      platGiven: tr.platOffered,
+                                      itemsReceived: tr.itemsReceived,
+                                      platReceived: tr.platReceived,
+                                      note: "Detected from trade confirmation screen",
+                                      proofImage: proofImage,
+                                      keepProof: keepTradeProofs,
+                                      activeOrders: MarketStore.shared.myOrders)
+    }
+
+    // MARK: Explicit Screen Scans (Inventory, Profile Mastery, Rivens, Trades)
+
+    func scanInventoryPage(replaceExisting: Bool = false) {
+        guard !isScanning else { return }
+        isScanning = true
+        Task { @MainActor in
+            defer { self.isScanning = false }
+            do {
+                let cap = try await Capturer.capture()
+                let store = DataStore.shared
+                let idx = store.fullGridIndex
+                let words = store.customWords
+                let langs = self.gameLanguage.visionCodes
+                let img = cap.image
+                let (lines, scanned) = try await Task.detached(priority: .userInitiated) {
+                    let lines = try OCR.recognize(img, customWords: words, fullScreen: true, languages: langs)
+                    return (lines, InventoryMatcher.matchGrid(lines: lines, index: idx))
+                }.value
+                recordDebug(lines: lines, cap: cap, label: "\(scanned.count) inventory tiles")
+                if self.trackCurrency, let cur = CurrencyMatcher.parse(lines: lines) {
+                    TradeStore.shared.recordCurrency(cur)
+                }
+                if !scanned.isEmpty {
+                    InventoryStore.shared.applyScannedPage(scanned, replaceExisting: replaceExisting)
+                    let totalUnits = scanned.reduce(0) { $0 + $1.count }
+                    self.lastScanSummary = "Inventory page: \(scanned.count) items (\(totalUnits) units)"
+                    OverlayController.shared.showMessage("RelicLens: scanned \(scanned.count) inventory items (\(totalUnits) total units)", seconds: 4)
+                } else {
+                    OverlayController.shared.showMessage("RelicLens: no matching Prime items found on screen", seconds: 4)
+                }
+            } catch {
+                hasScreenAccess = CGPreflightScreenCaptureAccess()
+                OverlayController.shared.showMessage("RelicLens couldn't scan inventory: \(error.localizedDescription)", seconds: 4)
+            }
+        }
+    }
+
+    func scanProfileMasteryPage(markAllVisible: Bool = false) {
+        guard !isScanning else { return }
+        isScanning = true
+        Task { @MainActor in
+            defer { self.isScanning = false }
+            do {
+                let cap = try await Capturer.capture()
+                let foundry = FoundryStore.shared
+                if foundry.catalogue.isEmpty {
+                    foundry.seedFromPrimeSets(DataStore.shared.sets)
+                }
+                let idx = foundry.equipmentIndex
+                let langs = self.gameLanguage.visionCodes
+                let img = cap.image
+                let (lines, scanned) = try await Task.detached(priority: .userInitiated) {
+                    let lines = try OCR.recognize(img, customWords: [], fullScreen: true, languages: langs)
+                    return (lines, InventoryMatcher.matchGrid(lines: lines, index: idx))
+                }.value
+                recordDebug(lines: lines, cap: cap, label: "\(scanned.count) profile tiles")
+                let added = foundry.applyProfileScan(scanned, markAllVisibleAsMastered: markAllVisible)
+                OverlayController.shared.showMessage("RelicLens: saw \(scanned.count) equipment tiles (\(added) newly marked mastered)", seconds: 4)
+            } catch {
+                hasScreenAccess = CGPreflightScreenCaptureAccess()
+                OverlayController.shared.showMessage("RelicLens couldn't scan profile: \(error.localizedDescription)", seconds: 4)
+            }
+        }
+    }
+
+    func scanRivenScreen() {
+        guard !isScanning else { return }
+        isScanning = true
+        Task { @MainActor in
+            defer { self.isScanning = false }
+            do {
+                await RivenStore.shared.refreshCataloguesIfNeeded()
+                let cap = try await Capturer.capture()
+                let weapons = RivenStore.shared.weapons
+                let attrs = RivenStore.shared.attributes
+                let langs = self.gameLanguage.visionCodes
+                let img = cap.image
+                let (lines, parsed) = try await Task.detached(priority: .userInitiated) {
+                    let lines = try OCR.recognize(img, customWords: weapons.map(\.name), fullScreen: true, languages: langs)
+                    return (lines, RivenMatcher.parse(lines: lines, weapons: weapons, attributes: attrs))
+                }.value
+                recordDebug(lines: lines, cap: cap, label: parsed == nil ? "0 rivens" : "riven matched")
+                if let parsed {
+                    await RivenStore.shared.evaluateScanned(parsed)
+                    if let g1 = RivenStore.shared.lastPrimaryGrade {
+                        OverlayController.shared.showRiven(primary: g1,
+                                                           candidate: RivenStore.shared.lastCandidateGrade,
+                                                           valuation: RivenStore.shared.lastValuation,
+                                                           frame: cap.frame,
+                                                           seconds: overlaySeconds)
+                        self.lastScanSummary = "Riven: \(g1.weaponName) (\(g1.overallGrade))"
+                    }
+                } else {
+                    OverlayController.shared.showMessage("RelicLens: no Riven stats recognised on screen", seconds: 4)
+                }
+            } catch {
+                hasScreenAccess = CGPreflightScreenCaptureAccess()
+                OverlayController.shared.showMessage("RelicLens couldn't scan riven: \(error.localizedDescription)", seconds: 4)
+            }
+        }
+    }
+
+    // MARK: Primary Scan (⌃⌥R or Auto Fissure Trigger)
+
     func scan(auto: Bool) {
         guard !isScanning else { return }
         isScanning = true
@@ -303,6 +577,8 @@ final class Engine: ObservableObject {
             let tries = auto ? 4 : 1
             var lastErr: String?
             var lastCapture: CaptureResult?
+            let langs = self.gameLanguage.visionCodes
+
             for i in 0..<tries {
                 if auto {
                     try? await Task.sleep(nanoseconds: i == 0 ? 1_500_000_000 : 1_200_000_000)
@@ -315,23 +591,23 @@ final class Engine: ObservableObject {
                     let words = store.customWords
                     let items = store.items
                     let img = cap.image
+                    let aspect = img.height > 0 ? CGFloat(img.width) / CGFloat(img.height) : 1.6
                     let (lines, matches) = try await Task.detached(priority: .userInitiated) { () -> ([OCRLine], [RewardMatch]) in
-                        let lines = try OCR.recognize(img, customWords: words)
-                        return (lines, Matcher.match(lines: lines, index: index, items: items))
+                        let lines = try OCR.recognize(img, customWords: words, languages: langs)
+                        return (lines, Matcher.match(lines: lines, index: index, items: items, aspectRatio: aspect))
                     }.value
 
-                    self.lastOCRText = lines
-                        .map { String(format: "[x %.2f  y %.2f]  %@", Double($0.rect.midX), Double($0.rect.minY), $0.text) }
-                        .joined(separator: "\n")
-                    let f = DateFormatter()
-                    f.timeStyle = .medium
-                    self.lastScanInfo = "\(f.string(from: Date())) · \(cap.source) · \(lines.count) text lines · \(matches.count) rewards"
-                    Debug.save(image: img, text: self.lastOCRText)
+                    recordDebug(lines: lines, cap: cap, label: "\(matches.count) rewards")
 
                     if !matches.isEmpty {
                         self.lastMatches = matches
                         self.lastScanSummary = "Last: " + matches.map { "\($0.item.name) (\(fmtPlat($0.item.plat)))" }.joined(separator: ", ")
-                        OverlayController.shared.show(matches: matches, frame: cap.frame, seconds: overlaySeconds)
+                        OverlayController.shared.show(matches: matches,
+                                                      mode: self.pickMode,
+                                                      ducatPlatWarn: self.ducatPlatWarn,
+                                                      frame: cap.frame,
+                                                      seconds: overlaySeconds)
+                        startPickPolling(matches: matches, initialLines: lines)
                         return
                     }
                 } catch {
@@ -341,27 +617,28 @@ final class Engine: ObservableObject {
             }
             guard !auto else { return }
 
-            // No reward cards on screen: look for relic names instead (relic selection
-            // screen, Void Relics menu, relic tooltips) and label each one.
+            // Manual scan fallbacks: Relic screen → Riven card/reroll → Trade confirmation → Inventory grid.
             if let cap = lastCapture {
                 let store = DataStore.shared
                 let words = store.customWords + RelicMatcher.eraWords
                 let ids = Set(store.relicByID.keys)
+                let fullIdx = store.fullGridIndex
+                let rWeapons = RivenStore.shared.weapons
+                let rAttrs = RivenStore.shared.attributes
                 let img = cap.image
                 do {
-                    let (lines, hits) = try await Task.detached(priority: .userInitiated) { () -> ([OCRLine], [RelicHit]) in
-                        let lines = try OCR.recognize(img, customWords: words, fullScreen: true)
-                        return (lines, RelicMatcher.match(lines: lines, relicIDs: ids))
+                    let lines = try await Task.detached(priority: .userInitiated) {
+                        try OCR.recognize(img, customWords: words, fullScreen: true, languages: langs)
                     }.value
+
+                    if self.trackCurrency, let cur = CurrencyMatcher.parse(lines: lines) {
+                        TradeStore.shared.recordCurrency(cur)
+                    }
+
+                    let hits = RelicMatcher.match(lines: lines, relicIDs: ids)
                     let (spots, selected) = store.layout(hits: hits, mode: self.pickMode, protectVaulted: self.protectVaulted)
-                    self.lastOCRText = lines
-                        .map { String(format: "[x %.2f  y %.2f]  %@", Double($0.rect.midX), Double($0.rect.minY), $0.text) }
-                        .joined(separator: "\n")
-                    let f = DateFormatter()
-                    f.timeStyle = .medium
-                    self.lastScanInfo = "\(f.string(from: Date())) · \(cap.source) · \(lines.count) text lines · \(spots.count) relics"
-                    Debug.save(image: img, text: self.lastOCRText)
                     if !spots.isEmpty {
+                        recordDebug(lines: lines, cap: cap, label: "\(spots.count) relics")
                         if let pick = spots.first(where: { $0.isPick }) {
                             self.lastScanSummary = "Last: \(pick.name) recommended (\(self.pickMode.short))"
                         }
@@ -369,22 +646,61 @@ final class Engine: ObservableObject {
                                                             showDetail: self.showDetailCard, seconds: overlaySeconds)
                         return
                     }
+
+                    if !rWeapons.isEmpty, let riven = RivenMatcher.parse(lines: lines, weapons: rWeapons, attributes: rAttrs) {
+                        recordDebug(lines: lines, cap: cap, label: "riven")
+                        await RivenStore.shared.evaluateScanned(riven)
+                        if let g1 = RivenStore.shared.lastPrimaryGrade {
+                            OverlayController.shared.showRiven(primary: g1,
+                                                               candidate: RivenStore.shared.lastCandidateGrade,
+                                                               valuation: RivenStore.shared.lastValuation,
+                                                               frame: cap.frame,
+                                                               seconds: overlaySeconds)
+                            self.lastScanSummary = "Last: \(g1.weaponName) Riven (\(g1.overallGrade))"
+                            return
+                        }
+                    }
+
+                    if let trade = TradeScreenMatcher.detect(lines: lines, index: fullIdx) {
+                        recordDebug(lines: lines, cap: cap, label: "trade")
+                        handleDetectedTrade(trade, proofImage: img)
+                        OverlayController.shared.showMessage("RelicLens: recorded trade (\(trade.platReceived)p in / \(trade.platOffered)p out)", seconds: 4)
+                        return
+                    }
+
+                    let invScanned = InventoryMatcher.matchGrid(lines: lines, index: fullIdx)
+                    if invScanned.count >= 2 {
+                        recordDebug(lines: lines, cap: cap, label: "\(invScanned.count) inventory items")
+                        InventoryStore.shared.applyScannedPage(invScanned, replaceExisting: false)
+                        OverlayController.shared.showMessage("RelicLens: merged \(invScanned.count) inventory items from screen", seconds: 4)
+                        return
+                    }
+
+                    recordDebug(lines: lines, cap: cap, label: "no match")
                 } catch {
                     lastErr = error.localizedDescription
                 }
             }
 
             let msg = lastErr.map { "RelicLens couldn't scan: \($0)" }
-                ?? "RelicLens: no relic rewards or relic names found on screen"
+                ?? "RelicLens: no relic rewards, relics, rivens or inventory items found on screen"
             OverlayController.shared.showMessage(msg, seconds: 4)
         }
+    }
+
+    private func recordDebug(lines: [OCRLine], cap: CaptureResult, label: String) {
+        self.lastOCRText = lines
+            .map { String(format: "[x %.2f  y %.2f]  %@", Double($0.rect.midX), Double($0.rect.minY), $0.text) }
+            .joined(separator: "\n")
+        let f = DateFormatter()
+        f.timeStyle = .medium
+        self.lastScanInfo = "\(f.string(from: Date())) · \(cap.source) · \(lines.count) text lines · \(label)"
+        Debug.save(image: cap.image, text: self.lastOCRText)
     }
 }
 
 /// Keeps a copy of the last screenshot and what was read from it, for troubleshooting.
 enum Debug {
-    /// Next to the app when it runs from its source folder; otherwise (a downloaded app in
-    /// Applications) in ~/Library/Application Support/RelicLens/debug.
     static var folder: URL {
         let dir = Bundle.main.bundleURL.deletingLastPathComponent()
         if UpdateInstaller.isSourceFolder(dir) { return dir.appendingPathComponent("debug") }

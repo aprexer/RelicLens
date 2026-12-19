@@ -1,3 +1,7 @@
+// Floating control panel (⌃⌥O) sitting above fullscreen games, with tabs covering
+// Overlay settings, Relics, Prices, Inventory & Sets, Market, Trades & Stats, Rivens,
+// Foundry & Mastery, Last scan, and About/Updates.
+
 import AppKit
 import SwiftUI
 
@@ -9,13 +13,11 @@ final class KeyPanel: NSPanel {
 }
 
 /// The floating RelicLens window. Control-Option-O (or the ◆ menu) shows and hides it.
-/// It floats above the game, including fullscreen, so you can change settings mid-session.
 @MainActor
 final class ControlPanel {
     static let shared = ControlPanel()
     private var panel: KeyPanel?
 
-    /// On screen and not minimized to the Dock.
     var isVisible: Bool { (panel?.isVisible ?? false) && !(panel?.isMiniaturized ?? false) }
 
     func toggle() {
@@ -28,7 +30,7 @@ final class ControlPanel {
 
     func show() {
         if panel == nil {
-            let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 960, height: 620),
+            let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .nonactivatingPanel],
                              backing: .buffered, defer: false)
             p.title = "RelicLens"
@@ -41,7 +43,7 @@ final class ControlPanel {
             p.isReleasedWhenClosed = false
             p.isMovableByWindowBackground = true
             p.appearance = NSAppearance(named: .darkAqua)
-            p.minSize = NSSize(width: 820, height: 520)
+            p.minSize = NSSize(width: 880, height: 540)
             p.contentView = NSHostingView(rootView: AnyView(
                 ControlPanelView()
                     .environmentObject(DataStore.shared)
@@ -55,24 +57,35 @@ final class ControlPanel {
         panel?.makeKey()
     }
 
-    /// Opens the panel on the About tab, where updates are installed.
     func showUpdates() {
         PanelState.shared.tab = .about
         show()
     }
+
+    func openMarketListing(for itemName: String) {
+        PanelState.shared.prefilledListingItem = itemName
+        PanelState.shared.tab = .market
+        show()
+    }
 }
 
-/// Which tab the panel shows, shared so the menu can open a specific tab.
+/// Which tab the panel shows, shared so menus and cross-tab actions can navigate cleanly.
 @MainActor
 final class PanelState: ObservableObject {
     static let shared = PanelState()
     @Published var tab: PanelTab = .overlay
+    @Published var prefilledListingItem: String?
 }
 
 enum PanelTab: String, CaseIterable, Identifiable {
     case overlay = "Overlay"
     case relics = "Relics"
     case prices = "Prices"
+    case inventory = "Inventory & Sets"
+    case market = "Market"
+    case trades = "Trades & Stats"
+    case rivens = "Rivens"
+    case foundry = "Foundry & Mastery"
     case scan = "Last scan"
     case about = "About"
 
@@ -82,6 +95,11 @@ enum PanelTab: String, CaseIterable, Identifiable {
         case .overlay: return "slider.horizontal.3"
         case .relics: return "diamond"
         case .prices: return "chart.line.uptrend.xyaxis"
+        case .inventory: return "shippingbox"
+        case .market: return "cart"
+        case .trades: return "arrow.left.arrow.right"
+        case .rivens: return "sparkles"
+        case .foundry: return "hammer"
         case .scan: return "viewfinder"
         case .about: return "info.circle"
         }
@@ -93,27 +111,41 @@ struct ControlPanelView: View {
     @EnvironmentObject var engine: Engine
     @ObservedObject private var state = PanelState.shared
     @ObservedObject private var updater = Updater.shared
+    @ObservedObject private var trades = TradeStore.shared
+    @ObservedObject private var market = MarketStore.shared
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Image(systemName: "diamond.fill").foregroundStyle(.yellow)
                     Text("RelicLens").font(.title3.bold())
                 }
                 .padding(.top, 26)
-                .padding(.bottom, 12)
+                .padding(.bottom, 10)
 
                 ForEach(PanelTab.allCases) { t in
                     Button {
                         state.tab = t
                     } label: {
-                        Label(t.rawValue, systemImage: t.icon)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 6)
-                            .padding(.horizontal, 8)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(state.tab == t ? Color.accentColor.opacity(0.3) : Color.clear))
-                            .contentShape(Rectangle())
+                        HStack(spacing: 6) {
+                            Label(t.rawValue, systemImage: t.icon)
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            if t == .trades && !trades.pendingConfirmations.isEmpty {
+                                Text("\(trades.pendingConfirmations.count)")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.orange))
+                                    .foregroundStyle(.black)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 8)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(state.tab == t ? Color.accentColor.opacity(0.3) : Color.clear))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -132,6 +164,9 @@ struct ControlPanelView: View {
                     StatusDot(ok: !store.relics.isEmpty, text: store.relics.isEmpty ? "No price data" : "Prices loaded")
                     StatusDot(ok: engine.watchStatus.hasPrefix("Watching"), text: engine.watchStatus.hasPrefix("Watching") ? "Watching Warframe" : "Log not found")
                     StatusDot(ok: engine.hasScreenAccess, text: engine.hasScreenAccess ? "Screen access OK" : "No screen access")
+                    if let prof = market.profile {
+                        StatusDot(ok: true, text: "WFM: \(prof.ingameName)")
+                    }
                 }
                 .font(.caption)
                 Text("⌃⌥O hides or shows this panel")
@@ -139,8 +174,8 @@ struct ControlPanelView: View {
                     .foregroundStyle(.secondary)
                     .padding(.top, 4)
             }
-            .frame(width: 180)
-            .padding(.horizontal, 12)
+            .frame(width: 192)
+            .padding(.horizontal, 10)
             .padding(.bottom, 12)
             .background(Color.black.opacity(0.25))
 
@@ -151,6 +186,11 @@ struct ControlPanelView: View {
                 case .overlay: OverlaySettingsView()
                 case .relics: RelicsView()
                 case .prices: PricesView()
+                case .inventory: InventoryAndSetsView()
+                case .market: MarketAccountView()
+                case .trades: TradesAndStatsView()
+                case .rivens: RivensView()
+                case .foundry: FoundryMasteryView()
                 case .scan: LastScanView()
                 case .about: AboutView()
                 }
@@ -167,7 +207,7 @@ struct StatusDot: View {
     var body: some View {
         HStack(spacing: 5) {
             Circle().fill(ok ? Color.green : Color.orange).frame(width: 7, height: 7)
-            Text(text)
+            Text(text).lineLimit(1)
         }
     }
 }
@@ -178,7 +218,7 @@ struct OverlaySettingsView: View {
 
     var body: some View {
         Form {
-            Section("Relic picker") {
+            Section("Relic picker & Ducat mode") {
                 Toggle("Label relics automatically when a relic screen is open", isOn: $engine.liveRelics)
                 Picker("Recommend", selection: $engine.pickMode) {
                     ForEach(PickMode.allCases) { Text($0.short).tag($0) }
@@ -187,35 +227,65 @@ struct OverlaySettingsView: View {
                 Text(engine.pickMode.explanation)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Toggle("Never recommend vaulted relics for cheap runs", isOn: $engine.protectVaulted)
-                    .disabled(engine.pickMode != .cheap)
-                Toggle("Show odds and prices card for the relic I click on", isOn: $engine.showDetailCard)
+                Toggle("Never recommend vaulted relics for cheap or ducat runs", isOn: $engine.protectVaulted)
+                    .disabled(engine.pickMode == .best)
+                if engine.pickMode == .ducats {
+                    Stepper("Warn in Ducat mode when an item sells for ≥ \(Int(engine.ducatPlatWarn)) plat",
+                            value: $engine.ducatPlatWarn, in: 10...100, step: 5)
+                }
+                Toggle("Show odds, prices and where-to-farm card for the relic I click on", isOn: $engine.showDetailCard)
                 HStack {
                     Text("Check the screen every")
                     Slider(value: $engine.liveInterval, in: 1...5, step: 0.5)
                     Text(String(format: "%.1f s", engine.liveInterval)).monospacedDigit().frame(width: 44)
                 }
-                Text("Labels: green = cheap to burn, yellow = medium, red = valuable. \"~X plat to crack\" is the higher of the relic's average drop value and its own market price.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-            Section("Reward screen") {
+
+            Section("Reward screen & picked rewards") {
                 Toggle("Show prices automatically when the reward screen appears", isOn: $engine.autoScan)
                 Stepper("Keep reward prices on screen for \(Int(engine.overlaySeconds)) seconds",
                         value: $engine.overlaySeconds, in: 5...60, step: 5)
+                Toggle("Record rewards picked from fissures", isOn: $engine.countPickedRewards)
+                if engine.countPickedRewards {
+                    TextField("Your Warframe in-game name (matches squad selection tag)", text: $engine.playerIGN)
+                    Toggle("Automatically +1 confirmed fissure picks into Inventory", isOn: $engine.autoAddPickedToInventory)
+                }
             }
+
+            Section("Trades, currency & game language") {
+                Picker("Warframe game language", selection: $engine.gameLanguage) {
+                    ForEach(GameLanguage.allCases) { lang in
+                        Text(lang.label).tag(lang)
+                    }
+                }
+                Toggle("Track Credits & Platinum counters from menu scans", isOn: $engine.trackCurrency)
+                Toggle("Detect trade confirmation screens while Warframe is in front", isOn: $engine.detectTrades)
+                Toggle("Save a local screenshot of detected trades (never uploaded)", isOn: $engine.keepTradeProofs)
+                if engine.keepTradeProofs {
+                    Stepper("Keep local trade screenshots for \(engine.tradeProofRetentionDays) days",
+                            value: $engine.tradeProofRetentionDays, in: 1...90, step: 7)
+                }
+            }
+
             Section("Hotkeys") {
-                LabeledContent("Scan now (rewards or relics)", value: "Control-Option-R")
+                LabeledContent("Scan now (rewards, relics, rivens, trades or inventory)", value: "Control-Option-R")
                 LabeledContent("Show/hide this panel", value: "Control-Option-O")
             }
+
             Section("Status") {
                 LabeledContent("Prices", value: store.statusText)
+                LabeledContent("Drop tables", value: store.dropsStatusText)
                 LabeledContent("Warframe log") {
                     Text(engine.logPathDisplay).textSelection(.enabled).lineLimit(2).font(.caption)
                 }
                 LabeledContent("Screen Recording", value: engine.hasScreenAccess ? "Allowed" : "Not allowed")
                 HStack {
-                    Button("Refresh prices") { Task { await store.refresh() } }
+                    Button("Refresh prices & drops") {
+                        Task {
+                            await store.refresh()
+                            await store.refreshDropTables()
+                        }
+                    }
                     Button("Find EE.log again") { engine.restartWatcher() }
                     Button("Privacy settings") { engine.openPrivacySettings() }
                 }
@@ -227,24 +297,25 @@ struct OverlaySettingsView: View {
 
 struct AboutView: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("RelicLens").font(.largeTitle.bold())
-            Text("Free, open-source relic helper for Warframe on Mac.")
-            Text("Fair play").font(.headline)
-            Text("RelicLens only reads Warframe's EE.log text file and takes screenshots, the same way WFInfo works on Windows. It never touches the game's memory, never injects anything and never presses keys for you.")
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Data").font(.headline)
-            Text("Prices and relic tables come from WFInfo's public feeds (Warframe Community Developers), using warframe.market averages.")
-                .fixedSize(horizontal: false, vertical: true)
-            Link("github.com/Aprexer/RelicLens", destination: URL(string: "https://github.com/Aprexer/RelicLens")!)
-            Text("© 2026 Aprexer · GPL-3.0 · Not affiliated with Digital Extremes.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Divider()
-            UpdatesBox()
-            Spacer()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("RelicLens").font(.largeTitle.bold())
+                Text("Free, open-source relic, inventory, market and riven helper for Warframe on Mac.")
+                Text("Fair play").font(.headline)
+                Text("RelicLens only reads Warframe's EE.log text file and takes screenshots, the same way WFInfo works on Windows. It never touches the game's memory, never calls private DE APIs, never injects anything and never presses keys for you.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Data").font(.headline)
+                Text("Prices and relic tables come from WFInfo's public feeds and WFCD's drop/equipment tables (Warframe Community Developers). Live orders, listings and riven auctions come from warframe.market's public API.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Link("github.com/Aprexer/RelicLens", destination: URL(string: "https://github.com/Aprexer/RelicLens")!)
+                Text("© 2026 Aprexer · GPL-3.0 · Not affiliated with Digital Extremes or warframe.market.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Divider()
+                UpdatesBox()
+            }
+            .padding(20)
         }
-        .padding(20)
     }
 }
 

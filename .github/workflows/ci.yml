@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile check (no warnings)
+        run: |
+          xcrun -sdk macosx swiftc -O -swift-version 5 -warnings-as-errors -parse-as-library \
+            -target "$(uname -m)-apple-macos14.0" Sources/*.swift -o /tmp/RelicLens-check
+
+      - name: Run offline test suite
+        run: ./test.command

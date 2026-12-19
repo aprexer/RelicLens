@@ -1,0 +1,79 @@
+# Changelog
+
+Every change that players or contributors would notice goes here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions match the GitHub Releases (`vX.Y`).
+
+**Adding an entry:** put one line per change under `Unreleased`, in the right group (Added, Changed, Fixed, Removed, Security). Write it for players, not for code reviewers. When a release ships, the `Unreleased` items move under its version heading (see `AGENTS.md`, section 9).
+
+## [Unreleased]
+
+## [1.5] - 2026-12-19
+
+### Added
+- **Ducat mode for Baro Ki'Teer:** rank relic picks and fissure rewards by ducats instead of plat, with an optional high-plat warning badge so you don't turn valuable parts into ducats.
+- **Where to farm each relic:** mission, bounty, Onslaught, Void Storm and Kuva Siphon drop locations with drop chances in the Relics tab and on the in-game odds card (from WFCD's public drop tables).
+- **Live warframe.market orders & price alerts:** select any item in the Prices tab to see the top 5 online buy and sell orders with one-click `/w` whisper copy, and set macOS notification price alerts.
+- **Inventory scan, fissure pick log & Prime Set Manager:** scan your Prime Parts inventory page by page, log picked fissure rewards, see `OWNED` and `NEED (X/Y SET)` tags on fissure reward cards, compare complete-set prices against individual parts, and import/export CSV.
+- **warframe.market account & listings:** sign in via OAuth2 PKCE (once an OAuth client ID is configured) or a Keychain-stored session token, view your active orders, and post, edit, hide or delete listings with suggested live prices.
+- **Trades, currency history & free trading analytics:** opt-in trade confirmation detection and local trade screenshots, user-confirmed listing updates after a sale, Credits & Platinum counter history, and net profit analytics.
+- **Rivens tab & overlay:** read single Riven cards or side-by-side Riven Reroll screens with Control-Option-R, grade rolls, compare live similar `warframe.market` riven buyouts, and set Riven Sniper notifications.
+- **Foundry, crafting trees & Mastery helper:** browse masterable Warframes, weapons and companions, scan Profile → Equipment pages with OCR, check Mastery Rank XP progress, and see which Prime items you already own parts to craft.
+- **Game language setting & ultrawide scaling:** OCR and item matching support 12 Warframe languages (via `warframe.market` localized item names) and narrower column clustering on 21:9 / 32:9 ultrawide displays.
+- **Offline test suite & CI:** `./test.command` (`Tests/TestMain.swift`, 95 checks) and a GitHub Actions workflow (`.github/workflows/ci.yml`).
+- Contributor guide for people and AI agents: `AGENTS.md`, `CONTRIBUTING.md`, `docs/TASKS.md`, `docs/DECISIONS.md`, this changelog, and pull request and issue templates.
+- `CLAUDE.md`, `GEMINI.md` and `.github/copilot-instructions.md` now point to `AGENTS.md`, so every tool follows the same rules.
+
+### Changed
+- `RelicMatcher` now also recognises `Vanguard` Prime relics and `Requiem Eterna` relics.
+- `docs/HANDOFF.md` is split into an always-current "Current state" and a dated session log.
+
+### Removed
+- Unused legacy `MainView` and `SettingsView` views.
+
+## [1.4] - 2026-12-19
+
+### Added
+- The RelicLens panel can be minimized to the Dock. Control-Option-O or **Open RelicLens panel** in the ◆ menu brings it back.
+
+## [1.3] - 2026-12-19
+
+### Added
+- Ready-to-run app downloads: `RelicLens.dmg` for first installs and `RelicLens.zip` for the updater. Universal (Apple Silicon and Intel).
+- The updater can update the downloaded app. It checks the bundle ID, version, code signature and signer, swaps in the new app and restarts.
+
+### Changed
+- Debug files for the downloaded app are saved in `~/Library/Application Support/RelicLens/debug` instead of next to the app.
+- The README now recommends the download, with the one-time **Open Anyway** step.
+
+## [1.2] - 2026-12-19
+
+### Added
+- Updates from GitHub Releases. RelicLens checks at launch and every 6 hours, shows an **Update** button in the panel and the menu, and shows the release notes in **About → Updates**. One click installs the update and restarts.
+
+### Changed
+- `build.command` compiles before replacing the app, so a failed build leaves the working app in place.
+
+## [1.1] - 2026-12-19
+
+### Added
+- Live relic labels on the relic selection and Void Relics screens, updated as you scroll.
+- Pick advisor with **Cheap run** and **Best crack** modes, optional protection for vaulted relics, and green/yellow/red value colours.
+- Odds card for the relic you click: drops, plat, ducats, Intact and Radiant chances, plat per crack by refinement, radshare value and the relic's own price.
+- Floating control panel (Control-Option-O) that stays above fullscreen games.
+
+### Fixed
+- Relic names that the text reader splits are read correctly ("Lith S1 8" is Lith S18, not Lith S1).
+
+## [1.0] - 2026-12-19
+
+### Added
+- Reward screen prices: platinum, ducats, 48-hour trade volume, vaulted tag and a best-pick highlight, triggered automatically from `EE.log` or with Control-Option-R.
+- Relic browser with plat per crack for each refinement and radshare value.
+- Price check for any prime part or set, with a link to live orders on warframe.market.
+
+[Unreleased]: https://github.com/Aprexer/RelicLens/compare/v1.5...HEAD
+[1.5]: https://github.com/Aprexer/RelicLens/compare/v1.4...v1.5
+[1.4]: https://github.com/Aprexer/RelicLens/compare/v1.3...v1.4
+[1.3]: https://github.com/Aprexer/RelicLens/compare/v1.2...v1.3
+[1.2]: https://github.com/Aprexer/RelicLens/compare/v1.1...v1.2
+[1.1]: https://github.com/Aprexer/RelicLens/compare/818d22e...v1.1
+[1.0]: https://github.com/Aprexer/RelicLens/commit/818d22e

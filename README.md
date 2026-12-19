@@ -4,7 +4,7 @@
 
 It's built for people playing the Windows version of Warframe on a Mac through CrossOver. Overwolf (and with it AlecaFrame) doesn't run on macOS, and WFInfo is Windows-only, so Mac players have had nothing like them. RelicLens fills that gap with a native Mac app.
 
-> **Status: early release (v1.4).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
+> **Status: early release (v1.5).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
 
 ---
 
@@ -25,14 +25,16 @@ Choose how relics are recommended:
 
 - **Cheap run** (default): recommends your least valuable relic, so you spend as little as possible and hope a squadmate opens something better. By default it never recommends a vaulted relic for this.
 - **Best crack**: recommends the relic with the highest average plat per crack.
+- **Ducat run**: recommends the relic with the highest average ducats per crack for Baro Ki'Teer, and warns on fissure reward cards when a high-ducat part is worth selling for plat instead.
 
-### Odds card
+### Odds card & Where to farm
 Click a relic in-game and a card appears next to the game's own relic panel with:
 
 - all six drops with rarity, plat and ducats, sorted by value
 - each drop's chance at Intact and at Radiant
-- the average plat per crack for each refinement, and the radshare value
+- the average plat and ducats per crack for each refinement, and the radshare value
 - what the relic itself sells for
+- the top 3 missions or bounties to farm that relic (when unvaulted)
 - a short verdict, such as "Cheapest relic on screen: good one to burn"
 
 ### Reward screen prices
@@ -41,32 +43,50 @@ When the Void Fissure reward screen appears, RelicLens reads the item names and 
 - the average **platinum** price on warframe.market
 - the **ducat** value
 - **trade volume** over the last 48 hours
-- a **VAULTED** tag where it applies
-- a gold **★ BEST PICK** border on the most valuable reward
+- **VAULTED**, **OWNED ×N**, and **NEED (X/Y SET)** tags (once you've scanned your inventory)
+- a gold **★ BEST PICK** (or **★ BEST DUCATS**) border on the recommended reward
 
 It triggers automatically when the reward screen opens. You can also press **Control-Option-R** at any time to scan on demand.
 
 ### Relic browser
-- Search by relic (`Axi A1`) or by item (`Nikana Prime`) to see every relic that drops it.
-- See each relic's six drops with rarity, plat, ducats and trade volume.
-- See the **average plat per crack** for Intact, Exceptional, Flawless and Radiant.
-- See the **Radshare value**: what you can expect when four players crack radiant copies and you take the best reward.
-- Sort every relic by value to find the ones worth farming, cracking or selling.
-- Hide vaulted relics.
+- Search by relic (`Axi A1`), by item (`Nikana Prime`), or by mission (`Apollo`) to see matching relics.
+- See each relic's six drops with rarity, owned count, plat, ducats and trade volume.
+- See the **average plat and ducats per crack** for Intact, Exceptional, Flawless and Radiant, plus the **Radshare value**.
+- See **Where to farm** drop chances across Star Chart missions, Sanctuary Onslaught, bounties, Void Storms and Kuva Siphons.
+- Sort relics by plat or ducats, and hide vaulted relics.
 
-### Price check for trading
-- Search any prime part or set.
-- See average plat, 48-hour volume and ducats.
-- Use the **Live orders** button to open the item on warframe.market before a trade.
+### Live market orders & price alerts
+- Search any prime part, relic or set in the **Prices** tab.
+- Click an item to load the **top 5 live buy and sell orders** from online/in-game players on warframe.market, with one-click **Copy `/w`** whisper text.
+- Set **macOS notification price alerts** (`≥ N plat` or `≤ N plat`).
+
+### Inventory, Set Manager & Fissure Picks
+- Open **Inventory → Prime Parts** in Warframe and click **Scan Inventory Page** as you scroll (RelicLens never clicks or scrolls the game for you), or import/export CSV.
+- Optionally record **picked fissure rewards** when the reward timer closes.
+- **Set Manager** shows complete sets ready to sell, sets close to completion, whether selling as a set beats selling individual parts, and which relics drop your missing pieces.
+
+### warframe.market listings, Trades & Analytics
+- Sign in to your own `warframe.market` account (OAuth2 PKCE once a client ID is issued, or paste your own session JWT stored strictly in the macOS Keychain — never a password).
+- View, post, edit, hide or delete listings with prices suggested from live top orders.
+- Track **Trades & Stats**: local trade history, opt-in local trade screenshots, user-confirmed listing updates after a sale, Credits & Platinum counter history, and free profit analytics.
+
+### Rivens, Foundry & Mastery
+- **Rivens**: press **Control-Option-R** on a Riven card or Riven Reroll screen (or pick stats manually) to grade rolls (`S`–`D`), compare old vs new rerolls, check live similar `warframe.market` buyouts, and set **Riven Sniper** notifications.
+- **Foundry & Mastery**: browse masterable Warframes, weapons and companions, scan **Profile → Equipment** pages with OCR, track Mastery Rank XP, and check crafting trees against your scanned inventory.
 
 ### Control panel
 Press **Control-Option-O** to show or hide the RelicLens panel. It floats above the game, even in fullscreen, so you can change settings in the middle of a session. You can also minimize it to the Dock; Control-Option-O brings it back. Its tabs:
 
-- **Overlay**: turn the relic labels and reward prices on or off, pick a recommendation mode, choose how often the screen is checked, and see the app's status
-- **Relics**: the relic browser
-- **Prices**: the price check
+- **Overlay**: relic picker & Ducat mode, picked-reward tracking, trade detection, game language (12 languages), and status
+- **Relics**: relic browser and where-to-farm drop tables
+- **Prices**: price check, live warframe.market top orders, and macOS price alerts
+- **Inventory & Sets**: page-by-page Prime inventory scanner, fissure pick log, and Set Manager
+- **Market**: warframe.market Keychain sign-in and listing manager
+- **Trades & Stats**: sale confirmations, trade log, currency chart, and free analytics
+- **Rivens**: riven grader, reroll comparison, live buyouts, and Riven Sniper
+- **Foundry & Mastery**: crafting trees and Profile Mastery tracker
 - **Last scan**: what was read from the screen last time, for troubleshooting
-- **About**
+- **About**: fair-play summary and updates
 
 ### Menu bar app
 RelicLens lives in the menu bar (◆) and stays out of the way while you play. The panel opens when RelicLens starts, and again if you open the app while it's already running.
@@ -198,8 +218,10 @@ Price data is cached in `~/Library/Application Support/RelicLens/`. The last scr
 ## Data sources
 
 - **Prices and relic tables:** the public [WFInfo](https://github.com/WFCD/WFinfo) data feeds hosted by [Warframe Community Developers](https://github.com/WFCD) (`api.warframestat.us/wfinfo/prices` and `/wfinfo/filtered_items`). Prices are averages from [warframe.market](https://warframe.market).
+- **Relic drop locations ("Where to farm"):** WFCD's public [`warframe-drop-data`](https://github.com/WFCD/warframe-drop-data) service (`drops.warframestat.us/data/info.json` and `/data/all.slim.json`), derived from Digital Extremes' published drop tables.
+- **Masterable equipment and crafting trees:** WFCD's public [`warframe-items`](https://github.com/WFCD/warframe-items) category JSONs (`raw.githubusercontent.com/WFCD/warframe-items/master/data/json/*.json`).
+- **Live orders, listings, riven auctions and localized item names:** [warframe.market](https://warframe.market)'s public API (`api.warframe.market/v2/orders/item/{slug}/top`, `/v2/items`, `/v2/riven/weapons`, `/v2/riven/attributes`, `/v1/auctions/search`, and authenticated `/v2/me`, `/v2/orders/my`, `/v2/order` only when you sign in).
 - **Relic drop chances:** the standard per-item chances for each refinement level (for example, Radiant: rare 10%, each uncommon 20%, each common 16.67%).
-
 - **Updates:** RelicLens asks GitHub's public API for the latest release of `Aprexer/RelicLens`. Nothing about you or your game is sent.
 
 Market prices are averages and can be manipulated on low-volume items. Check live orders before a big trade.
@@ -225,16 +247,16 @@ Market prices are averages and can be manipulated on low-volume items. Check liv
 
 - [x] Reward screen prices (v1.0)
 - [x] Live relic labels, pick advisor, odds card and control panel (v1.1)
-- [ ] Where to farm each relic, ducat mode for Baro Ki'Teer, price alerts as Mac notifications
-- [ ] Inventory from scanning the in-game Inventory screen, and a set manager
-- [ ] warframe.market sign-in and one-click listings (waiting on an OAuth client from warframe.market)
-- [ ] Test on more resolutions and UI scales
+- [x] Where to farm each relic, ducat mode for Baro Ki'Teer, live warframe.market top orders, price alerts as Mac notifications (v1.5)
+- [x] Inventory scanning, picked-reward log, Prime set manager, warframe.market Keychain listings, trade analytics, riven grader/sniper, and Foundry/Mastery helper (v1.5)
+- [x] Support for 12 non-English game languages and ultrawide column scaling (v1.5, needs broader in-game testing)
+- [ ] warframe.market official OAuth client ID (waiting on warframe.market; Keychain JWT token sign-in works meanwhile)
+- [ ] Test OCR across more resolutions, UI scales and screens
 - [ ] Signed, notarised download
-- [ ] Support for non-English game languages
 
 The full plan is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
-Contributions are welcome. Open an issue or a pull request.
+Contributions are welcome, from people and from AI coding agents. Start with [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md) (the shared rules), pick a task from [`docs/TASKS.md`](docs/TASKS.md), and see [`CHANGELOG.md`](CHANGELOG.md) for what changed in each version.
 
 ---
 

@@ -1,3 +1,6 @@
+// Menu bar content, Relic browser (with ducat sorting & where-to-farm locations),
+// Prices browser (with live warframe.market top orders & macOS price alerts), and Last scan tab.
+
 import SwiftUI
 import AppKit
 
@@ -18,16 +21,29 @@ struct Badge: View {
     }
 }
 
+func copyToClipboard(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+}
+
 // MARK: - Menu bar
 
 struct MenuContent: View {
     @EnvironmentObject var store: DataStore
     @EnvironmentObject var engine: Engine
     @ObservedObject private var updater = Updater.shared
+    @ObservedObject private var trades = TradeStore.shared
 
     var body: some View {
         if let r = updater.available {
             Button("Update available: \(r.tag)…") { ControlPanel.shared.showUpdates() }
+            Divider()
+        }
+        if !trades.pendingConfirmations.isEmpty {
+            Button("Confirm \(trades.pendingConfirmations.count) warframe.market sale(s)…") {
+                PanelState.shared.tab = .trades
+                ControlPanel.shared.show()
+            }
             Divider()
         }
         Text(store.statusText)
@@ -39,38 +55,35 @@ struct MenuContent: View {
             Text(s)
         }
         Divider()
-        Button("Scan screen now (rewards or relics)   ⌃⌥R") { engine.scan(auto: false) }
+        Button("Scan screen now   ⌃⌥R") { engine.scan(auto: false) }
+        Button("Scan inventory page") { engine.scanInventoryPage(replaceExisting: false) }
+        Button("Scan riven / reroll") { engine.scanRivenScreen() }
+        Divider()
         Toggle("Auto-scan when rewards appear", isOn: $engine.autoScan)
         Toggle("Live relic labels", isOn: $engine.liveRelics)
         Picker("Recommend", selection: $engine.pickMode) {
             ForEach(PickMode.allCases) { Text($0.short).tag($0) }
         }
         Button("Open RelicLens panel   ⌃⌥O") { ControlPanel.shared.show() }
-        Button("Refresh prices") { Task { await store.refresh() } }
+        Button("Refresh prices & drop tables") {
+            Task {
+                await store.refresh()
+                await store.refreshDropTables()
+            }
+        }
         Divider()
         Button("Quit RelicLens") { NSApp.terminate(nil) }
     }
 }
 
-// MARK: - Main window
-
-struct MainView: View {
-    var body: some View {
-        TabView {
-            RelicsView().tabItem { Text("Relics") }
-            PricesView().tabItem { Text("Prices") }
-            LastScanView().tabItem { Text("Last scan") }
-            SettingsView().tabItem { Text("Settings") }
-        }
-        .padding(8)
-        .frame(minWidth: 760, minHeight: 520)
-    }
-}
+// MARK: - Relics Browser (Phase 1: Ducats + Where to Farm)
 
 enum RelicSort: String, CaseIterable, Identifiable {
-    case radiant = "Radiant value"
-    case intact = "Intact value"
-    case share = "Radshare value"
+    case radiant = "Radiant plat"
+    case intact = "Intact plat"
+    case share = "Radshare plat"
+    case ducatsIntact = "Intact ducats"
+    case ducatsRadiant = "Radiant ducats"
     case name = "Name"
     var id: String { rawValue }
 }
@@ -88,13 +101,16 @@ struct RelicsView: View {
             if hideVaulted && r.vaulted { return false }
             if q.isEmpty { return true }
             if r.id.lowercased().contains(q) { return true }
-            return r.drops.contains { $0.name.lowercased().contains(q) }
+            if r.drops.contains(where: { $0.name.lowercased().contains(q) }) { return true }
+            return store.farmLocations(for: r.id).contains { $0.place.lowercased().contains(q) }
         }
         switch sort {
         case .name: break
         case .intact: list.sort { store.ev($0, .intact) > store.ev($1, .intact) }
         case .radiant: list.sort { store.ev($0, .radiant) > store.ev($1, .radiant) }
         case .share: list.sort { store.evShare($0, .radiant) > store.evShare($1, .radiant) }
+        case .ducatsIntact: list.sort { store.evDucats($0, .intact) > store.evDucats($1, .intact) }
+        case .ducatsRadiant: list.sort { store.evDucats($0, .radiant) > store.evDucats($1, .radiant) }
         }
         return list
     }
@@ -102,7 +118,7 @@ struct RelicsView: View {
     var body: some View {
         HSplitView {
             VStack(alignment: .leading, spacing: 6) {
-                TextField("Search a relic (Axi A1) or an item (Nikana Prime)", text: $query)
+                TextField("Search relic (Axi A1), drop (Nikana Prime) or mission (Apollo)", text: $query)
                     .textFieldStyle(.roundedBorder)
                 HStack {
                     Picker("Sort", selection: $sort) {
@@ -116,133 +132,426 @@ struct RelicsView: View {
                         Text(r.id).bold()
                         if r.vaulted { Badge("VAULTED", .orange) }
                         Spacer()
-                        Text(String(format: "%.1f", sortValue(r)))
+                        Text(sortLabel(r))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
             }
-            .frame(minWidth: 300)
+            .frame(minWidth: 310)
 
             Group {
                 if let id = selection, let r = store.relicByID[id] {
                     RelicDetail(relic: r)
                 } else {
-                    Text("Pick a relic to see what's in it and what it's worth")
+                    Text("Pick a relic to see its drops, plat/ducat value, and where to farm it")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(minWidth: 420)
+            .frame(minWidth: 440)
         }
     }
 
-    private func sortValue(_ r: Relic) -> Double {
+    private func sortLabel(_ r: Relic) -> String {
         switch sort {
-        case .intact: return store.ev(r, .intact)
-        case .share: return store.evShare(r, .radiant)
-        default: return store.ev(r, .radiant)
+        case .intact: return String(format: "%.1fp", store.ev(r, .intact))
+        case .share: return String(format: "%.1fp", store.evShare(r, .radiant))
+        case .ducatsIntact: return String(format: "%.0fd", store.evDucats(r, .intact))
+        case .ducatsRadiant: return String(format: "%.0fd", store.evDucats(r, .radiant))
+        default: return String(format: "%.1fp", store.ev(r, .radiant))
         }
     }
 }
 
 struct RelicDetail: View {
     @EnvironmentObject var store: DataStore
+    @ObservedObject private var inventory = InventoryStore.shared
     let relic: Relic
 
     var body: some View {
+        let farms = store.farmLocations(for: relic.id)
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("\(relic.id) Relic").font(.title2.bold())
-                    if relic.vaulted { Badge("VAULTED", .orange) }
+                    if relic.vaulted {
+                        Badge("VAULTED", .orange)
+                    } else {
+                        Badge("IN DROPS", .green)
+                    }
+                    let ownedRelics = inventory.ownedCount(for: "\(relic.id) Relic")
+                    if ownedRelics > 0 {
+                        Badge("OWNED ×\(ownedRelics)", .cyan)
+                    }
                     Spacer()
                     if let p = store.relicPrice(relic) {
                         Text("Relic sells for ~\(fmtPlat(p))").foregroundStyle(.secondary)
                     }
                 }
 
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                Grid(alignment: .leading, horizontalSpacing: 11, verticalSpacing: 6) {
                     GridRow {
                         Text("Rarity").bold()
                         Text("Item").bold()
+                        Text("Own").bold()
                         Text("Plat").bold()
                         Text("Ducats").bold()
                         Text("Sold 48h").bold()
                         Text("Int").bold()
-                        Text("Exc").bold()
-                        Text("Fla").bold()
                         Text("Rad").bold()
                     }
                     Divider()
                     ForEach(relic.drops, id: \.self) { d in
                         let it = store.items[d.name]
+                        let owned = inventory.ownedCount(for: d.name)
                         GridRow {
                             Text(d.rarity.label).foregroundStyle(d.rarity.color)
                             Text(d.name)
+                            Text(owned > 0 ? "×\(owned)" : "–").monospacedDigit().foregroundStyle(owned > 0 ? .cyan : .secondary)
                             Text(fmtPlat(it?.plat)).monospacedDigit()
                             Text(it?.ducats.map(String.init) ?? "–").monospacedDigit()
                             Text(it?.volume.map(String.init) ?? "–").monospacedDigit()
-                            ForEach(Refinement.allCases) { r in
-                                Text(pct(r.chance(d.rarity))).monospacedDigit().foregroundStyle(.secondary)
-                            }
+                            Text(pct(Refinement.intact.chance(d.rarity))).monospacedDigit().foregroundStyle(.secondary)
+                            Text(pct(Refinement.radiant.chance(d.rarity))).monospacedDigit().foregroundStyle(.secondary)
                         }
                     }
                 }
 
                 Divider()
-                Text("Average plat per crack").font(.headline)
-                HStack(spacing: 22) {
+                Text("Average value per crack").font(.headline)
+                HStack(spacing: 20) {
                     ForEach(Refinement.allCases) { r in
-                        VStack {
+                        VStack(spacing: 2) {
                             Text(r.label).font(.caption)
-                            Text(String(format: "%.1f", store.ev(relic, r))).font(.title3.bold()).monospacedDigit()
+                            Text(String(format: "%.1fp", store.ev(relic, r))).font(.title3.bold()).monospacedDigit()
+                            Text(String(format: "%.0f duc", store.evDucats(relic, r)))
+                                .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
                         }
                     }
-                    VStack {
+                    VStack(spacing: 2) {
                         Text("Radshare (4×)").font(.caption)
-                        Text(String(format: "%.1f", store.evShare(relic, .radiant))).font(.title3.bold()).monospacedDigit()
+                        Text(String(format: "%.1fp", store.evShare(relic, .radiant))).font(.title3.bold()).monospacedDigit()
                             .foregroundStyle(.yellow)
+                        Text(String(format: "%.0f duc", store.evShareDucats(relic, .radiant)))
+                            .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
-                Text("Solo values assume you keep your own drop. Radshare is four players cracking radiant copies and you taking the best of the four.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+
+                Divider()
+                HStack {
+                    Text("Where to farm").font(.headline)
+                    Spacer()
+                    Text(farms.isEmpty ? "" : "\(farms.count) mission/bounty drops")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if farms.isEmpty {
+                    Text(relic.vaulted
+                         ? "Vaulted relic — not in current mission drop tables (available via Prime Resurgence / Varzia or player trading)."
+                         : "No drop locations loaded yet. Click 'Refresh prices & drops' in Overlay settings.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(farms.prefix(25)) { src in
+                        HStack {
+                            Text(src.place).font(.callout)
+                            if let ref = src.refinement {
+                                Badge(ref.uppercased(), .yellow)
+                            }
+                            Spacer()
+                            Text(src.rarity).font(.caption).foregroundStyle(.secondary)
+                            Text(String(format: "%.2f%%", src.chance))
+                                .font(.callout.bold())
+                                .monospacedDigit()
+                                .frame(width: 66, alignment: .trailing)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
             }
             .padding()
         }
     }
 }
 
+// MARK: - Prices Tab (Phase 1: Live Top Orders + Price Alerts + Quick List)
+
 struct PricesView: View {
     @EnvironmentObject var store: DataStore
+    @ObservedObject private var alerts = AlertStore.shared
     @State private var query = ""
+    @State private var selectedItemName: String?
+    @State private var showAlertsPopover = false
 
     var body: some View {
         let rows = store.searchPrices(query)
-        VStack(alignment: .leading, spacing: 6) {
-            TextField("Search any prime part or set (e.g. rhino prime set)", text: $query)
-                .textFieldStyle(.roundedBorder)
-            Table(rows) {
-                TableColumn("Item") { (r: PriceRow) in Text(r.name) }
-                TableColumn("Plat (avg)") { (r: PriceRow) in Text(fmtPlat(r.plat)).monospacedDigit() }
-                    .width(90)
-                TableColumn("Sold 48h") { (r: PriceRow) in Text(r.volume.map(String.init) ?? "–").monospacedDigit() }
-                    .width(70)
-                TableColumn("Ducats") { (r: PriceRow) in Text(r.ducats.map(String.init) ?? "–").monospacedDigit() }
-                    .width(60)
-                TableColumn("") { (r: PriceRow) in
-                    Button("Live orders") { NSWorkspace.shared.open(r.marketURL) }
+        HSplitView {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    TextField("Search any prime part, relic or set (e.g. nikana prime set)", text: $query)
+                        .textFieldStyle(.roundedBorder)
+                    Button {
+                        showAlertsPopover.toggle()
+                    } label: {
+                        Label("Alerts (\(alerts.alerts.count))", systemImage: alerts.alerts.isEmpty ? "bell" : "bell.badge.fill")
+                    }
+                    .popover(isPresented: $showAlertsPopover) {
+                        PriceAlertsSheet(defaultItem: selectedItemName)
+                            .frame(width: 420, height: 360)
+                    }
                 }
-                .width(90)
+
+                Table(rows, selection: $selectedItemName) {
+                    TableColumn("Item") { (r: PriceRow) in Text(r.name) }
+                    TableColumn("Plat (avg)") { (r: PriceRow) in Text(fmtPlat(r.plat)).monospacedDigit() }
+                        .width(86)
+                    TableColumn("Sold 48h") { (r: PriceRow) in Text(r.volume.map(String.init) ?? "–").monospacedDigit() }
+                        .width(66)
+                    TableColumn("Ducats") { (r: PriceRow) in Text(r.ducats.map(String.init) ?? "–").monospacedDigit() }
+                        .width(55)
+                }
+
+                Text("Select any item to view live warframe.market top 5 buy & sell orders, set a price alert, or list it for sale.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            Text("Prices are warframe.market averages from WFInfo's public feed, refreshed every 2 hours. Check live orders before a big trade.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .frame(minWidth: 430)
+
+            Group {
+                if let name = selectedItemName {
+                    LiveOrdersPane(itemName: name)
+                } else {
+                    Text("Select an item on the left to load live warframe.market orders")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(minWidth: 340)
         }
         .padding(6)
     }
 }
+
+struct LiveOrdersPane: View {
+    let itemName: String
+    @ObservedObject private var alerts = AlertStore.shared
+    @State private var top: TopOrdersResult?
+    @State private var isLoading = false
+    @State private var errorMsg: String?
+    @State private var copiedOrderID: String?
+    @State private var alertTarget = ""
+    @State private var alertDirection: AlertDirection = .atLeast
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(itemName).font(.headline)
+                        Text("Live online / in-game orders from warframe.market")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        Task { await fetch(force: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(isLoading)
+                }
+
+                HStack(spacing: 8) {
+                    Button("List for sale…") {
+                        ControlPanel.shared.openMarketListing(for: itemName)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Open on warframe.market") {
+                        let row = PriceRow(name: itemName, plat: nil, volume: nil, ducats: nil)
+                        NSWorkspace.shared.open(row.marketURL)
+                    }
+                }
+
+                Divider()
+
+                if isLoading && top == nil {
+                    ProgressView("Loading live orders…").frame(maxWidth: .infinity)
+                } else if let errorMsg {
+                    Text(errorMsg).font(.caption).foregroundStyle(.orange)
+                } else if let top {
+                    OrderSectionView(title: "Lowest online sellers (Buy now)",
+                                     emptyText: "No online sellers right now.",
+                                     orders: top.sell,
+                                     itemName: itemName,
+                                     copiedID: $copiedOrderID)
+                    Divider()
+                    OrderSectionView(title: "Highest online buyers (Instant sell)",
+                                     emptyText: "No online buyers right now.",
+                                     orders: top.buy,
+                                     itemName: itemName,
+                                     copiedID: $copiedOrderID)
+                }
+
+                Divider()
+                Text("Create Mac price alert").font(.subheadline.bold())
+                HStack {
+                    Picker("", selection: $alertDirection) {
+                        Text("≥ At least").tag(AlertDirection.atLeast)
+                        Text("≤ At most").tag(AlertDirection.atMost)
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                    TextField("Plat", text: $alertTarget)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 70)
+                    Button("Add alert") {
+                        if let p = Double(alertTarget), p > 0 {
+                            alerts.add(itemName: itemName, targetPlat: p, direction: alertDirection)
+                            alertTarget = ""
+                        }
+                    }
+                    .disabled(Double(alertTarget) == nil)
+                }
+            }
+            .padding(10)
+        }
+        .task(id: itemName) {
+            await fetch(force: false)
+        }
+    }
+
+    private func fetch(force: Bool) async {
+        isLoading = true
+        errorMsg = nil
+        do {
+            top = try await MarketStore.shared.topOrders(for: itemName, forceRefresh: force)
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+        isLoading = false
+    }
+}
+
+private struct OrderSectionView: View {
+    let title: String
+    let emptyText: String
+    let orders: [MarketOrder]
+    let itemName: String
+    @Binding var copiedID: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.subheadline.bold())
+            if orders.isEmpty {
+                Text(emptyText).font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(orders) { o in
+                    HStack(spacing: 8) {
+                        Text("\(o.platinum)p")
+                            .font(.callout.bold())
+                            .monospacedDigit()
+                            .foregroundStyle(.yellow)
+                            .frame(width: 48, alignment: .leading)
+                        Text("×\(o.quantity)")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 30, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(o.sellerName).font(.callout).lineLimit(1)
+                            Text("\(o.sellerStatus) · ★\(o.sellerReputation)")
+                                .font(.caption2)
+                                .foregroundStyle(o.sellerStatus == "ingame" ? .green : .cyan)
+                        }
+                        Spacer()
+                        Button(copiedID == o.id ? "Copied!" : "Copy /w") {
+                            copyToClipboard(o.whisperText(itemName: itemName))
+                            copiedID = o.id
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+}
+
+struct PriceAlertsSheet: View {
+    let defaultItem: String?
+    @ObservedObject private var alerts = AlertStore.shared
+    @State private var itemName = ""
+    @State private var targetPlat = ""
+    @State private var direction: AlertDirection = .atLeast
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Price Alerts (macOS Notifications)").font(.headline)
+            Text("Checked on every 2-hour price refresh and whenever you view an item's live orders.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            HStack {
+                TextField("Exact item name (e.g. Nikana Prime Set)", text: $itemName)
+                    .textFieldStyle(.roundedBorder)
+                Picker("", selection: $direction) {
+                    Text("≥").tag(AlertDirection.atLeast)
+                    Text("≤").tag(AlertDirection.atMost)
+                }
+                .labelsHidden()
+                .frame(width: 56)
+                TextField("Plat", text: $targetPlat)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 64)
+                Button("Add") {
+                    let trimmed = itemName.trimmingCharacters(in: .whitespaces)
+                    if !trimmed.isEmpty, let p = Double(targetPlat), p > 0 {
+                        alerts.add(itemName: trimmed, targetPlat: p, direction: direction)
+                        targetPlat = ""
+                    }
+                }
+                .disabled(itemName.trimmingCharacters(in: .whitespaces).isEmpty || Double(targetPlat) == nil)
+            }
+
+            if alerts.alerts.isEmpty {
+                Text("No price alerts set yet.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(alerts.alerts) { a in
+                        HStack {
+                            Toggle("", isOn: Binding(
+                                get: { a.enabled },
+                                set: { _ in alerts.toggle(id: a.id) }
+                            ))
+                            .labelsHidden()
+                            VStack(alignment: .leading) {
+                                Text("\(a.itemName) \(a.direction.symbol) \(fmtPlat(a.targetPlat))")
+                                    .font(.callout.bold())
+                                if let last = a.lastTriggeredPlat {
+                                    Text("Last triggered at \(fmtPlat(last))")
+                                        .font(.caption2).foregroundStyle(.green)
+                                }
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                alerts.remove(id: a.id)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .onAppear {
+            if itemName.isEmpty, let defaultItem { itemName = defaultItem }
+        }
+    }
+}
+
+// MARK: - Last scan
 
 struct LastScanView: View {
     @EnvironmentObject var engine: Engine
@@ -276,45 +585,5 @@ struct LastScanView: View {
             }
         }
         .padding(8)
-    }
-}
-
-struct SettingsView: View {
-    @EnvironmentObject var engine: Engine
-    @EnvironmentObject var store: DataStore
-
-    var body: some View {
-        Form {
-            Section("Scanning") {
-                Toggle("Auto-scan when the reward screen appears", isOn: $engine.autoScan)
-                Stepper("Overlay stays up for \(Int(engine.overlaySeconds)) seconds",
-                        value: $engine.overlaySeconds, in: 5...60, step: 5)
-                LabeledContent("Manual hotkey", value: "Control-Option-R (reward screen or relic picker)")
-                LabeledContent("Warframe log") {
-                    Text(engine.logPathDisplay).textSelection(.enabled).lineLimit(2)
-                }
-                LabeledContent("Status", value: engine.watchStatus)
-                Button("Find EE.log again") { engine.restartWatcher() }
-            }
-            Section("Screen Recording permission") {
-                LabeledContent("Status", value: engine.hasScreenAccess ? "Allowed" : "Not allowed yet")
-                HStack {
-                    Button("Ask for permission") { engine.requestScreenAccess() }
-                    Button("Open Privacy settings") { engine.openPrivacySettings() }
-                }
-                Text("After you allow it, quit and reopen RelicLens.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Price data") {
-                LabeledContent("Status", value: store.statusText)
-                Button("Refresh now") { Task { await store.refresh() } }
-            }
-            Section("Fair play") {
-                Text("RelicLens only reads Warframe's EE.log text file and takes screenshots, like WFInfo does on Windows. It never touches the game's memory, never injects anything and never presses keys for you.")
-                    .font(.caption)
-            }
-        }
-        .formStyle(.grouped)
     }
 }

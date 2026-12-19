@@ -1,0 +1,610 @@
+// Plain-Swift test runner for RelicLens (no XCTest required, works with Command Line Tools).
+
+import Foundation
+import CoreGraphics
+
+final class TestSuite {
+    static let shared = TestSuite()
+    private(set) var passed = 0
+    private(set) var failed = 0
+    private var currentGroup = ""
+
+    func group(_ name: String, _ body: () async throws -> Void) async {
+        currentGroup = name
+        print("== \(name)")
+        do {
+            try await body()
+        } catch {
+            failed += 1
+            print("  ✗ FAIL [\(name)] threw unexpected error: \(error)")
+        }
+    }
+
+    func check(_ condition: @autoclosure () -> Bool, _ message: String,
+               file: String = #fileID, line: Int = #line) {
+        if condition() {
+            passed += 1
+        } else {
+            failed += 1
+            print("  ✗ FAIL [\(currentGroup)] \(message) (\(file):\(line))")
+        }
+    }
+
+    func checkEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String,
+                                  file: String = #fileID, line: Int = #line) {
+        if actual == expected {
+            passed += 1
+        } else {
+            failed += 1
+            print("  ✗ FAIL [\(currentGroup)] \(message): got \(actual), expected \(expected) (\(file):\(line))")
+        }
+    }
+
+    func checkApprox(_ actual: Double, _ expected: Double, tol: Double = 0.01, _ message: String,
+                     file: String = #fileID, line: Int = #line) {
+        if abs(actual - expected) <= tol {
+            passed += 1
+        } else {
+            failed += 1
+            print("  ✗ FAIL [\(currentGroup)] \(message): got \(actual), expected \(expected) ± \(tol) (\(file):\(line))")
+        }
+    }
+}
+
+@main
+struct RelicLensTestMain {
+    static func main() async {
+        let online = CommandLine.arguments.contains("--online")
+        let t = TestSuite.shared
+
+        await runRecognitionTests(t)
+        await runUpdaterTests(t)
+        await runDataStoreTests(t)
+        await runPhaseTests(t)
+        if online {
+            await runOnlineTests(t)
+        }
+
+        print("----------------------------------------")
+        print("Passed: \(t.passed)  Failed: \(t.failed)")
+        if t.failed > 0 {
+            exit(1)
+        }
+    }
+}
+
+func runRecognitionTests(_ t: TestSuite) async {
+    await t.group("RelicMatcher") {
+        let ids: Set<String> = [
+            "Lith S1", "Lith S18", "Lith O1", "Lith K12", "Meso B5",
+            "Neo Z10", "Axi A1", "Vanguard C1", "Vanguard P1",
+            "Requiem I", "Requiem III", "Requiem IV", "Requiem Eterna"
+        ]
+
+        // Split code S1 8 -> S18 (not S1)
+        let l1 = OCRLine(text: "Lith S1 8 Relic", rect: CGRect(x: 0.43, y: 0.69, width: 0.1, height: 0.02))
+        t.checkEqual(RelicMatcher.match(lines: [l1], relicIDs: ids).first?.relicID, "Lith S18", "Split code S1 8")
+
+        // Digit/letter swap 01 -> O1
+        let l2 = OCRLine(text: "Lith 01 Relic", rect: CGRect(x: 0.32, y: 0.48, width: 0.1, height: 0.02))
+        t.checkEqual(RelicMatcher.match(lines: [l2], relicIDs: ids).first?.relicID, "Lith O1", "01 -> O1 swap")
+
+        // Vanguard era + Radiant refinement
+        let l3 = OCRLine(text: "Vanguard C1 Relic [Radiant]", rect: CGRect(x: 0.21, y: 0.28, width: 0.1, height: 0.02))
+        let h3 = RelicMatcher.match(lines: [l3], relicIDs: ids).first
+        t.checkEqual(h3?.relicID, "Vanguard C1", "Vanguard era")
+        t.checkEqual(h3?.refinement, .radiant, "Inline Radiant refinement")
+
+        // Requiem Roman numerals (with 1/L OCR swap) and Requiem Eterna
+        let l4 = OCRLine(text: "Requiem 1L1 Relic", rect: CGRect(x: 0.1, y: 0.3, width: 0.1, height: 0.02))
+        t.checkEqual(RelicMatcher.match(lines: [l4], relicIDs: ids).first?.relicID, "Requiem III", "Requiem 1L1 -> III")
+        let l5 = OCRLine(text: "Requiem Eterna Relic", rect: CGRect(x: 0.2, y: 0.3, width: 0.1, height: 0.02))
+        t.checkEqual(RelicMatcher.match(lines: [l5], relicIDs: ids).first?.relicID, "Requiem Eterna", "Requiem Eterna")
+
+        // Localized probe words & refinement
+        t.check(RelicMatcher.containsProbeKeyword("Relique Lith K12"), "French probe keyword")
+        t.check(RelicMatcher.containsProbeKeyword("Relikt: Axi A1"), "German probe keyword")
+        let l6 = OCRLine(text: "Relikt Axi A1 [Strahlend]", rect: CGRect(x: 0.3, y: 0.3, width: 0.1, height: 0.02))
+        t.checkEqual(RelicMatcher.match(lines: [l6], relicIDs: ids).first?.refinement, .radiant, "German Strahlend -> radiant")
+    }
+
+    await t.group("Matcher (rewards, Unicode & ultrawide)") {
+        let items: [String: RewardItem] = [
+            "Nikana Prime Blueprint": RewardItem(name: "Nikana Prime Blueprint", plat: 25, volume: 40, ducats: 45, vaulted: true),
+            "Ash Prime Systems Blueprint": RewardItem(name: "Ash Prime Systems Blueprint", plat: 12, volume: 20, ducats: 65, vaulted: true),
+            "Forma Blueprint": RewardItem(name: "Forma Blueprint", plat: 0, volume: 0, ducats: nil, vaulted: false)
+        ]
+        var index = items.keys.map { IndexEntry(norm: Matcher.norm($0), name: $0) }
+        // Localized alias (German) pointing to canonical English item
+        index.append(IndexEntry(norm: Matcher.norm("Ash Prime: Systeme Blaupause"), name: "Ash Prime Systems Blueprint"))
+
+        // OCR digit/letter noise + stacked lines
+        let lines = [
+            OCRLine(text: "N1kana Pr1me", rect: CGRect(x: 0.25, y: 0.40, width: 0.12, height: 0.025)),
+            OCRLine(text: "8luepr1nt", rect: CGRect(x: 0.25, y: 0.43, width: 0.10, height: 0.025)),
+            OCRLine(text: "Ash Prime: Systeme", rect: CGRect(x: 0.55, y: 0.40, width: 0.14, height: 0.025)),
+            OCRLine(text: "Blaupause", rect: CGRect(x: 0.55, y: 0.43, width: 0.10, height: 0.025))
+        ]
+        let m = Matcher.match(lines: lines, index: index, items: items)
+        t.checkEqual(m.count, 2, "Two reward columns matched (English noisy + German alias)")
+        t.checkEqual(m.first?.item.name, "Nikana Prime Blueprint", "First column Nikana")
+        t.checkEqual(m.last?.item.name, "Ash Prime Systems Blueprint", "Second column localized German -> canonical")
+
+        // Ultrawide 32:9 (aspect 3.55) narrower columns shouldn't merge
+        let uwLines = [
+            OCRLine(text: "Forma Blueprint", rect: CGRect(x: 0.42, y: 0.42, width: 0.04, height: 0.02)),
+            OCRLine(text: "Nikana Prime Blueprint", rect: CGRect(x: 0.45, y: 0.42, width: 0.04, height: 0.02))
+        ]
+        let uwMatches = Matcher.match(lines: uwLines, index: index, items: items, aspectRatio: 3.55)
+        t.checkEqual(uwMatches.count, 2, "32:9 ultrawide columns stay distinct")
+    }
+
+    await t.group("Inventory, Currency, Picked Reward, Trade & Riven Matchers") {
+        let names = ["Ash Prime Systems Blueprint", "Ash Prime Systems", "Nikana Prime Hilt", "Braton Prime Barrel"]
+        let idx = names.map { IndexEntry(norm: Matcher.norm($0), name: $0) }
+
+        // Inventory grid with ×13 and x6 badges + MASTERED badge
+        let gridLines = [
+            OCRLine(text: "×13", rect: CGRect(x: 0.39, y: 0.17, width: 0.03, height: 0.02)),
+            OCRLine(text: "Ash Prime Systems", rect: CGRect(x: 0.41, y: 0.27, width: 0.08, height: 0.02)),
+            OCRLine(text: "Blueprint", rect: CGRect(x: 0.41, y: 0.295, width: 0.06, height: 0.02)),
+            OCRLine(text: "x6", rect: CGRect(x: 0.16, y: 0.78, width: 0.02, height: 0.02)),
+            OCRLine(text: "MASTERED", rect: CGRect(x: 0.20, y: 0.79, width: 0.05, height: 0.02)),
+            OCRLine(text: "Nikana Prime Hilt", rect: CGRect(x: 0.18, y: 0.88, width: 0.08, height: 0.02)),
+            OCRLine(text: "Braton Prime Barrel", rect: CGRect(x: 0.52, y: 0.48, width: 0.08, height: 0.02))
+        ]
+        let scanned = InventoryMatcher.matchGrid(lines: gridLines, index: idx)
+        t.checkEqual(scanned.count, 3, "3 grid tiles matched")
+        t.checkEqual(scanned.first(where: { $0.name == "Ash Prime Systems Blueprint" })?.count, 13, "×13 badge paired")
+        let nikana = scanned.first(where: { $0.name == "Nikana Prime Hilt" })
+        t.checkEqual(nikana?.count, 6, "x6 badge paired")
+        t.checkEqual(nikana?.isMastered, true, "MASTERED badge paired")
+        t.checkEqual(scanned.first(where: { $0.name == "Braton Prime Barrel" })?.count, 1, "Unbadged tile defaults to 1")
+
+        // Top-right currency bar (from real last_scan.txt format)
+        let hudLines = [
+            OCRLine(text: "T 9,328,825", rect: CGRect(x: 0.79, y: 0.05, width: 0.06, height: 0.02)),
+            OCRLine(text: "+ 791", rect: CGRect(x: 0.84, y: 0.04, width: 0.04, height: 0.02)),
+            OCRLine(text: "€ 285 / 1,350", rect: CGRect(x: 0.91, y: 0.04, width: 0.06, height: 0.02))
+        ]
+        let cur = CurrencyMatcher.parse(lines: hudLines)
+        t.checkEqual(cur?.credits, 9_328_825, "Credits parsed")
+        t.checkEqual(cur?.platinum, 791, "Platinum parsed while ignoring Void Traces")
+
+        // RewardPickMatcher with player IGN
+        let r1 = RewardMatch(item: RewardItem(name: "Forma Blueprint", plat: 0, volume: 0, ducats: nil, vaulted: false),
+                             rect: CGRect(x: 0.25, y: 0.42, width: 0.1, height: 0.04), score: 1)
+        let r2 = RewardMatch(item: RewardItem(name: "Nikana Prime Hilt", plat: 20, volume: 10, ducats: 100, vaulted: true),
+                             rect: CGRect(x: 0.55, y: 0.42, width: 0.1, height: 0.04), score: 1)
+        let pickLines = [
+            OCRLine(text: "Aprexer", rect: CGRect(x: 0.56, y: 0.22, width: 0.06, height: 0.02))
+        ]
+        let picked = RewardPickMatcher.detectPicked(lines: pickLines, matches: [r1, r2], playerIGN: "Aprexer")
+        t.checkEqual(picked?.item.name, "Nikana Prime Hilt", "Picked reward matched via player IGN column")
+
+        // TradeScreenMatcher
+        let tradeLines = [
+            OCRLine(text: "TRADING WITH TennoTrader", rect: CGRect(x: 0.40, y: 0.08, width: 0.2, height: 0.03)),
+            OCRLine(text: "Nikana Prime Hilt", rect: CGRect(x: 0.25, y: 0.28, width: 0.12, height: 0.025)),
+            OCRLine(text: "45 Platinum", rect: CGRect(x: 0.25, y: 0.65, width: 0.10, height: 0.025)),
+            OCRLine(text: "ACCEPT TRADE", rect: CGRect(x: 0.45, y: 0.85, width: 0.12, height: 0.03))
+        ]
+        let tr = TradeScreenMatcher.detect(lines: tradeLines, index: idx)
+        t.checkEqual(tr?.partner, "TENNOTRADER", "Trade partner extracted")
+        t.checkEqual(tr?.itemsOffered, ["Nikana Prime Hilt"], "Offered item extracted")
+        t.checkEqual(tr?.platReceived, 45, "Received platinum extracted")
+        t.checkEqual(tr?.isConfirmationPrompt, true, "Confirmation prompt detected")
+
+        // RivenMatcher (reroll side-by-side)
+        let weapons = [RivenWeaponRef(name: "Torid", slug: "torid", disposition: 1.3, rivenType: "rifle")]
+        let attrs = [
+            RivenAttrRef(name: "Critical Chance", slug: "critical_chance", prefix: "Crita", suffix: "Cron", positiveIsNegative: false),
+            RivenAttrRef(name: "Critical Damage", slug: "critical_damage", prefix: "Acri", suffix: "Tis", positiveIsNegative: false),
+            RivenAttrRef(name: "Zoom", slug: "zoom", prefix: "Hera", suffix: "Lis", positiveIsNegative: false),
+            RivenAttrRef(name: "Weapon Recoil", slug: "recoil", prefix: "Zeti", suffix: "Mag", positiveIsNegative: true)
+        ]
+        let rivenLines = [
+            OCRLine(text: "Torid Crita-acritis", rect: CGRect(x: 0.35, y: 0.15, width: 0.3, height: 0.03)),
+            OCRLine(text: "+120.5% Critical Chance", rect: CGRect(x: 0.22, y: 0.38, width: 0.18, height: 0.025)),
+            OCRLine(text: "+95.0% Critical Damage", rect: CGRect(x: 0.22, y: 0.42, width: 0.18, height: 0.025)),
+            OCRLine(text: "+185.4% Critical Chance", rect: CGRect(x: 0.65, y: 0.38, width: 0.18, height: 0.025)),
+            OCRLine(text: "+142.2% Critical Damage", rect: CGRect(x: 0.65, y: 0.42, width: 0.18, height: 0.025)),
+            OCRLine(text: "-41.2% Zoom", rect: CGRect(x: 0.65, y: 0.46, width: 0.15, height: 0.025)),
+            OCRLine(text: "MR 14", rect: CGRect(x: 0.42, y: 0.72, width: 0.06, height: 0.02)),
+            OCRLine(text: "↻ 8", rect: CGRect(x: 0.54, y: 0.72, width: 0.05, height: 0.02))
+        ]
+        let rv = RivenMatcher.parse(lines: rivenLines, weapons: weapons, attributes: attrs)
+        t.checkEqual(rv?.primary.weaponSlug, "torid", "Riven weapon matched")
+        t.checkEqual(rv?.primary.stats.count, 2, "Left old roll stats parsed")
+        t.checkEqual(rv?.rerollCandidate?.stats.count, 3, "Right new roll stats parsed")
+        t.checkEqual(rv?.rerollCandidate?.stats.last?.isNegative, true, "Negative Zoom flagged as curse")
+        t.checkEqual(rv?.primary.masteryRank, 14, "Mastery rank parsed")
+        t.checkEqual(rv?.primary.rerolls, 8, "Reroll count parsed")
+    }
+}
+
+func runUpdaterTests(_ t: TestSuite) async {
+    await t.group("Updater (Version & Info.plist checks)") {
+        t.check(Version.isNewer("1.5", than: "1.4"), "1.5 > 1.4")
+        t.check(Version.isNewer("v1.4.1", than: "1.4"), "v1.4.1 > 1.4")
+        t.check(!Version.isNewer("1.4", than: "1.4.0"), "1.4 == 1.4.0")
+        t.check(!Version.isNewer("invalid", than: "1.4"), "Invalid version rejected")
+
+        let validPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>com.ben.reliclens</string>
+            <key>CFBundleShortVersionString</key><string>1.5</string>
+        </dict></plist>
+        """.data(using: .utf8)!
+
+        t.check((try? UpdateInstaller.checkInfoPlist(validPlist, expectedVersion: "1.5", tag: "v1.5")) != nil,
+                "Matching Info.plist accepted")
+        t.check((try? UpdateInstaller.checkInfoPlist(validPlist, expectedVersion: "1.6", tag: "v1.6")) == nil,
+                "Mismatched version rejected")
+    }
+}
+
+@MainActor
+func runDataStoreTests(_ t: TestSuite) async {
+    await t.group("DataStore (canonical names, EV, radshare & pick modes)") {
+        t.checkEqual(DataStore.canonical("Ash Prime Systems", "Warframes"), "Ash Prime Systems Blueprint", "Warframe Systems appends Blueprint")
+        t.checkEqual(DataStore.canonical("Odonata Prime Wings", "Archwing"), "Odonata Prime Wings Blueprint", "Archwing Wings appends Blueprint")
+        t.checkEqual(DataStore.canonical("Nikana Prime Blade", "Melee"), "Nikana Prime Blade", "Weapon blade stays unchanged")
+
+        let store = DataStore()
+        let samplePrices = """
+        [
+          {"name": "Ash Prime Systems Blueprint", "custom_avg": "40", "today_vol": "10", "yesterday_vol": "12"},
+          {"name": "Nikana Prime Blade", "custom_avg": "20", "today_vol": "8", "yesterday_vol": "7"},
+          {"name": "Braton Prime Barrel", "custom_avg": "2", "today_vol": "15", "yesterday_vol": "15"},
+          {"name": "Paris Prime Lower Limb", "custom_avg": "1", "today_vol": "20", "yesterday_vol": "20"},
+          {"name": "Lex Prime Barrel", "custom_avg": "1", "today_vol": "10", "yesterday_vol": "10"},
+          {"name": "Bronco Prime Receiver", "custom_avg": "1", "today_vol": "5", "yesterday_vol": "5"},
+          {"name": "Axi A1 Relic", "custom_avg": "8", "today_vol": "4", "yesterday_vol": "4"}
+        ]
+        """.data(using: .utf8)!
+        let sampleFiltered = """
+        {
+          "eqmt": {
+            "Ash Prime": {
+              "type": "Warframes", "vaulted": true,
+              "parts": {
+                "Ash Prime Systems": {"count": 1, "ducats": 65, "vaulted": true}
+              }
+            },
+            "Weapons": {
+              "type": "Melee", "vaulted": false,
+              "parts": {
+                "Nikana Prime Blade": {"count": 1, "ducats": 100, "vaulted": true},
+                "Braton Prime Barrel": {"count": 1, "ducats": 15, "vaulted": false},
+                "Paris Prime Lower Limb": {"count": 1, "ducats": 15, "vaulted": false},
+                "Lex Prime Barrel": {"count": 1, "ducats": 15, "vaulted": false},
+                "Bronco Prime Receiver": {"count": 1, "ducats": 15, "vaulted": false}
+              }
+            }
+          },
+          "ignored_items": {"Forma Blueprint": {}},
+          "relics": {
+            "Axi": {
+              "A1": {
+                "vaulted": true,
+                "rare1": "Ash Prime Systems",
+                "uncommon1": "Nikana Prime Blade",
+                "uncommon2": "Braton Prime Barrel",
+                "common1": "Paris Prime Lower Limb",
+                "common2": "Lex Prime Barrel",
+                "common3": "Bronco Prime Receiver"
+              }
+            },
+            "Lith": {
+              "B1": {
+                "vaulted": false,
+                "rare1": "Braton Prime Barrel",
+                "uncommon1": "Braton Prime Barrel",
+                "uncommon2": "Braton Prime Barrel",
+                "common1": "Paris Prime Lower Limb",
+                "common2": "Lex Prime Barrel",
+                "common3": "Bronco Prime Receiver"
+              }
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        store.loadForTesting(prices: samplePrices, filtered: sampleFiltered)
+        t.checkEqual(store.relics.count, 2, "2 relics loaded")
+        if let axi = store.relicByID["Axi A1"] {
+            // Radiant EV: 0.10*40 + 0.20*20 + 0.20*2 + 3*0.1667*1 = 4 + 4 + 0.4 + 0.5001 = 8.9001
+            t.checkApprox(store.ev(axi, .radiant), 8.90, tol: 0.02, "Axi A1 Radiant EV")
+            t.check(store.evShare(axi, .radiant) > store.ev(axi, .radiant), "4p Radshare EV > solo Radiant EV")
+        }
+
+        let hits = [
+            RelicHit(relicID: "Axi A1", refinement: .intact, rect: CGRect(x: 0.15, y: 0.3, width: 0.1, height: 0.02)),
+            RelicHit(relicID: "Lith B1", refinement: .intact, rect: CGRect(x: 0.30, y: 0.3, width: 0.1, height: 0.02))
+        ]
+        let cheapProtected = store.layout(hits: hits, mode: .cheap, protectVaulted: true)
+        t.checkEqual(cheapProtected.grid.first(where: { $0.isPick })?.name, "Lith B1", "Cheap run recommends non-vaulted Lith B1")
+        let bestCrack = store.layout(hits: hits, mode: .best, protectVaulted: true)
+        t.checkEqual(bestCrack.grid.first(where: { $0.isPick })?.name, "Axi A1", "Best crack recommends valuable Axi A1")
+    }
+}
+
+@MainActor
+func runPhaseTests(_ t: TestSuite) async {
+    let tmpBase = FileManager.default.temporaryDirectory.appendingPathComponent("rl-tests-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: tmpBase, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpBase) }
+
+    await t.group("Phase 1: Ducat mode & Where-to-farm drop parser") {
+        let slimJSON = """
+        [
+          {"place": "Lua/Apollo (<b>Disruption</b>), Rotation B", "item": "Axi A1 Relic", "rarity": "Uncommon", "chance": 14.29},
+          {"place": "Elite Sanctuary Onslaught, Rotation B", "item": "Axi A1 Relic (Radiant)", "rarity": "Rare", "chance": 9.09},
+          {"place": "Kuva Flood", "item": "Requiem Eterna Relic", "rarity": "Common", "chance": 100}
+        ]
+        """.data(using: .utf8)!
+        let drops = DropTableParser.parseSlimJSON(slimJSON)
+        t.checkEqual(drops["Axi A1"]?.count, 2, "2 farm sources for Axi A1")
+        t.checkEqual(drops["Axi A1"]?.first?.place, "Lua/Apollo (Disruption), Rotation B", "HTML tags stripped and sorted by chance")
+        t.checkEqual(drops["Axi A1"]?.last?.refinement, "Radiant", "Pre-refined Radiant tag preserved")
+        t.checkEqual(drops["Requiem Eterna"]?.first?.chance, 100, "Requiem Eterna parsed")
+
+        let m1 = RewardMatch(item: RewardItem(name: "Low Plat High Ducat", plat: 4, volume: 10, ducats: 100, vaulted: false),
+                             rect: .zero, score: 1)
+        let m2 = RewardMatch(item: RewardItem(name: "High Plat Low Ducat", plat: 35, volume: 10, ducats: 45, vaulted: true),
+                             rect: .zero, score: 1)
+        t.checkEqual(DataStore.bestRewardID(matches: [m1, m2], mode: .best), m2.id, "Plat mode picks 35p item")
+        t.checkEqual(DataStore.bestRewardID(matches: [m1, m2], mode: .ducats), m1.id, "Ducat mode picks 100-ducat item")
+    }
+
+    await t.group("Phase 1 & 3: MarketParser, PKCE, Keychain mock & Price Alerts") {
+        // Token cleaning
+        t.checkEqual(MarketParser.cleanPastedToken("Bearer eyJhbGciOiJIUzI1NiJ9.abc; Path=/"), "eyJhbGciOiJIUzI1NiJ9.abc", "Strips Bearer and cookie attributes")
+
+        // PKCE RFC 7636 S256 deterministic vector
+        let sampleVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        t.checkEqual(OAuthPKCE.challenge(forVerifier: sampleVerifier), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "RFC 7636 S256 vector matches")
+        let ch = OAuthPKCE.generate()
+        let authURL = OAuthPKCE.authorizeURL(clientID: "reliclens-test", redirectURI: MarketStore.redirectURI, challenge: ch)
+        t.check(authURL?.absoluteString.contains("code_challenge_method=S256") == true, "OAuth URL includes PKCE S256")
+
+        // Top orders JSON parsing + whisper generation
+        let topJSON = """
+        {
+          "apiVersion": "0.25.0",
+          "data": {
+            "sell": [
+              {"id": "s2", "type": "sell", "platinum": 45, "quantity": 1, "perTrade": 1, "user": {"ingameName": "SellerB", "status": "online", "reputation": 5}},
+              {"id": "s1", "type": "sell", "platinum": 40, "quantity": 2, "perTrade": 1, "user": {"ingameName": "SellerA", "status": "ingame", "reputation": 12}}
+            ],
+            "buy": [
+              {"id": "b1", "type": "buy", "platinum": 32, "quantity": 1, "perTrade": 1, "user": {"ingameName": "BuyerA", "status": "ingame", "reputation": 8}}
+            ]
+          },
+          "error": null
+        }
+        """.data(using: .utf8)!
+        let top = try MarketParser.parseTopOrders(topJSON, slug: "nikana_prime_set")
+        t.checkEqual(top.sell.first?.platinum, 40, "Lowest sell sorted first")
+        t.checkEqual(top.buy.first?.platinum, 32, "Highest buy sorted first")
+        t.checkEqual(top.sell.first?.whisperText(itemName: "Nikana Prime Set"),
+                     "/w SellerA Hi! I want to buy: \"Nikana Prime Set\" for 40 platinum. (warframe.market)",
+                     "Whisper format matches warframe.market standard")
+
+        // AlertStore arm -> trigger -> no spam -> re-arm -> trigger
+        var notifications: [String] = []
+        let alerts = AlertStore(fileURL: tmpBase.appendingPathComponent("alerts.json")) { _, _, body in
+            notifications.append(body)
+        }
+        alerts.add(itemName: "Nikana Prime Set", targetPlat: 50, direction: .atLeast)
+        t.checkEqual(alerts.evaluate(priceMap: ["Nikana Prime Set": (45, 10)]).count, 0, "Below threshold doesn't fire")
+        t.checkEqual(alerts.evaluate(priceMap: ["Nikana Prime Set": (55, 10)]).count, 1, "Crossing threshold fires once")
+        t.checkEqual(alerts.evaluate(priceMap: ["Nikana Prime Set": (60, 10)]).count, 0, "Stays disarmed while still above threshold")
+        t.checkEqual(alerts.evaluate(priceMap: ["Nikana Prime Set": (48, 10)]).count, 0, "Dropping below threshold re-arms silently")
+        t.checkEqual(alerts.evaluate(priceMap: ["Nikana Prime Set": (52, 10)]).count, 1, "Crossing again fires after re-arm")
+        t.checkEqual(notifications.count, 2, "Exactly 2 notifications sent")
+    }
+
+    await t.group("Phase 2: InventoryStore, page merge & Prime Set Manager (dual-part counts)") {
+        let store = DataStore()
+        let prices = """
+        [
+          {"name": "Akstiletto Prime Set", "custom_avg": "90", "today_vol": "5", "yesterday_vol": "5"},
+          {"name": "Akstiletto Prime Blueprint", "custom_avg": "35", "today_vol": "5", "yesterday_vol": "5"},
+          {"name": "Akstiletto Prime Barrel", "custom_avg": "10", "today_vol": "5", "yesterday_vol": "5"},
+          {"name": "Akstiletto Prime Receiver", "custom_avg": "10", "today_vol": "5", "yesterday_vol": "5"},
+          {"name": "Akstiletto Prime Link", "custom_avg": "8", "today_vol": "5", "yesterday_vol": "5"}
+        ]
+        """.data(using: .utf8)!
+        let filtered = """
+        {
+          "eqmt": {
+            "Akstiletto Prime": {
+              "type": "Secondary", "vaulted": true,
+              "parts": {
+                "Akstiletto Prime Blueprint": {"count": 1, "ducats": 100, "vaulted": true},
+                "Akstiletto Prime Barrel": {"count": 2, "ducats": 45, "vaulted": true},
+                "Akstiletto Prime Receiver": {"count": 2, "ducats": 15, "vaulted": true},
+                "Akstiletto Prime Link": {"count": 1, "ducats": 45, "vaulted": true}
+              }
+            }
+          },
+          "relics": {}
+        }
+        """.data(using: .utf8)!
+        store.loadForTesting(prices: prices, filtered: filtered)
+
+        let inv = InventoryStore(directory: tmpBase)
+        let page1 = [
+            ScannedGridItem(name: "Akstiletto Prime Blueprint", count: 1, isMastered: false, rect: .zero, score: 1),
+            ScannedGridItem(name: "Akstiletto Prime Barrel", count: 2, isMastered: false, rect: .zero, score: 1),
+            ScannedGridItem(name: "Akstiletto Prime Receiver", count: 1, isMastered: false, rect: .zero, score: 1)
+        ]
+        inv.applyScannedPage(page1, replaceExisting: true)
+        // Re-scanning the same page shouldn't double-count stack badges
+        inv.applyScannedPage(page1, replaceExisting: false)
+        t.checkEqual(inv.ownedCount(for: "Akstiletto Prime Barrel"), 2, "Merge doesn't double-count overlapping scroll rows")
+
+        let prog1 = inv.allSetProgress(using: store).first!
+        t.checkEqual(prog1.completeSetsCount, 0, "Incomplete because 1/2 Receiver and 0/1 Link")
+        t.checkEqual(prog1.ownedUnitsTowardNext, 4, "4 of 6 required part units owned")
+        t.checkEqual(inv.setHint(for: "Akstiletto Prime Link", using: store), "NEED (4/6 SET)", "Reward card set hint shows 4/6")
+
+        // Complete the set and verify Set vs Parts recommendation (90p set vs 35 + 2*10 + 2*10 + 8 = 83p parts -> +7p as Set)
+        inv.setCount(2, for: "Akstiletto Prime Receiver")
+        inv.setCount(1, for: "Akstiletto Prime Link")
+        let prog2 = inv.allSetProgress(using: store).first!
+        t.checkEqual(prog2.completeSetsCount, 1, "1 complete dual-part set")
+        t.checkApprox(prog2.partsPlatSum, 83.0, "Parts sum includes 2x Barrel and 2x Receiver")
+        t.check(prog2.sellAdvice.contains("Sell as Set"), "Recommends selling as Set (+7p)")
+
+        // CSV round-trip
+        let csv = inv.exportCSV(using: store)
+        let inv2 = InventoryStore(directory: tmpBase.appendingPathComponent("csv-test"))
+        t.checkEqual(inv2.importCSV(csv, replaceExisting: true), 4, "CSV round-trip imports all 4 items")
+        t.checkEqual(inv2.ownedCount(for: "Akstiletto Prime Barrel"), 2, "CSV preserves count")
+    }
+
+    await t.group("Phase 4: TradeStore analytics, currency deduplication & confirm-to-update queue") {
+        let trStore = TradeStore(directory: tmpBase.appendingPathComponent("trades-test"))
+        let myOrders = [
+            MyMarketOrder(id: "ord-1", itemId: "item-1", itemName: "Nikana Prime Set", itemSlug: "nikana_prime_set",
+                          type: "sell", platinum: 45, quantity: 2, perTrade: 1, visible: true, rank: nil, subtype: nil, updatedAt: "")
+        ]
+        trStore.recordTrade(partner: "BuyerOne", itemsGiven: ["Nikana Prime Set"], platGiven: 0,
+                            itemsReceived: [], platReceived: 45, activeOrders: myOrders)
+        trStore.recordTrade(partner: "SellerTwo", itemsGiven: [], platGiven: 15,
+                            itemsReceived: ["Ash Prime Systems Blueprint"], platReceived: 0, activeOrders: myOrders)
+
+        t.checkEqual(trStore.pendingConfirmations.count, 1, "Matching sale queued for user confirmation (never auto-mutated)")
+        t.checkEqual(trStore.pendingConfirmations.first?.orderID, "ord-1", "Matched active warframe.market order")
+
+        let stats = trStore.analytics()
+        t.checkEqual(stats.netPlatAllTime, 30, "Net plat = +45 - 15 = +30")
+        t.checkEqual(stats.salesCount, 1, "1 sale counted")
+        t.checkEqual(stats.purchasesCount, 1, "1 purchase counted")
+
+        trStore.recordCurrency(CurrencyReading(credits: 1_000_000, platinum: 500))
+        trStore.recordCurrency(CurrencyReading(credits: 1_000_000, platinum: 500)) // duplicate
+        trStore.recordCurrency(CurrencyReading(credits: 990_000, platinum: 545))
+        t.checkEqual(trStore.currencyHistory.count, 2, "Unchanged currency readings deduplicated")
+    }
+
+    await t.group("Phase 5: RivenGrader, reroll comparison & auction valuation") {
+        let torid = RivenWeaponRef(name: "Torid", slug: "torid", disposition: 1.30, rivenType: "rifle")
+        let attrs = [
+            RivenAttrRef(name: "Critical Chance", slug: "critical_chance", prefix: "Crita", suffix: "Cron", positiveIsNegative: false),
+            RivenAttrRef(name: "Critical Damage", slug: "critical_damage", prefix: "Acri", suffix: "Tis", positiveIsNegative: false),
+            RivenAttrRef(name: "Multishot", slug: "multishot", prefix: "Sati", suffix: "Can", positiveIsNegative: false),
+            RivenAttrRef(name: "Zoom", slug: "zoom", prefix: "Hera", suffix: "Lis", positiveIsNegative: false),
+            RivenAttrRef(name: "Magazine Capacity", slug: "magazine_capacity", prefix: "Arma", suffix: "Tin", positiveIsNegative: false)
+        ]
+        let trashRoll = ParsedRivenCard(weaponName: "Torid", weaponSlug: "torid", rivenName: nil, stats: [
+            ParsedRivenStat(value: 55, rawText: "+55% Magazine Capacity", attributeSlug: "magazine_capacity", isNegative: false),
+            ParsedRivenStat(value: -90, rawText: "-90% Critical Damage", attributeSlug: "critical_damage", isNegative: true)
+        ], masteryRank: 12, rerolls: 1)
+        let godRoll = ParsedRivenCard(weaponName: "Torid", weaponSlug: "torid", rivenName: nil, stats: [
+            ParsedRivenStat(value: 195, rawText: "+195% Critical Chance", attributeSlug: "critical_chance", isNegative: false),
+            ParsedRivenStat(value: 155, rawText: "+155% Critical Damage", attributeSlug: "critical_damage", isNegative: false),
+            ParsedRivenStat(value: 112, rawText: "+112% Multishot", attributeSlug: "multishot", isNegative: false),
+            ParsedRivenStat(value: -48, rawText: "-48% Zoom", attributeSlug: "zoom", isNegative: true)
+        ], masteryRank: 12, rerolls: 2)
+
+        let gTrash = RivenGrader.grade(card: trashRoll, weapon: torid, attributes: attrs)
+        let gGod = RivenGrader.grade(card: godRoll, weapon: torid, attributes: attrs)
+        t.checkEqual(gGod.overallGrade, "S", "CC+CD+MS-Zoom graded S")
+        t.check(gGod.overallScore > gTrash.overallScore + 50, "God roll scores far above harmful-curse roll")
+        t.check(RivenGrader.compareReroll(current: gTrash, candidate: gGod).contains("Take NEW roll"), "Reroll comparator recommends S roll")
+
+        let auctionsJSON = """
+        {
+          "payload": {
+            "auctions": [
+              {
+                "id": "a1", "buyout_price": 450, "starting_price": 450, "visible": true, "closed": false,
+                "owner": {"ingame_name": "RivenSeller1", "status": "ingame"},
+                "item": {"weapon_url_name": "torid", "name": "bola-loctitis", "mastery_level": 10, "mod_rank": 0, "re_rolls": 0,
+                         "attributes": [{"url_name": "magazine_capacity", "value": 45, "positive": true}, {"url_name": "zoom", "value": 50, "positive": true}]}
+              },
+              {
+                "id": "a2", "buyout_price": 1800, "starting_price": 1800, "visible": true, "closed": false,
+                "owner": {"ingame_name": "RivenSeller2", "status": "online"},
+                "item": {"weapon_url_name": "torid", "name": "crita-satitis", "mastery_level": 14, "mod_rank": 8, "re_rolls": 25,
+                         "attributes": [{"url_name": "critical_chance", "value": 190, "positive": true},
+                                        {"url_name": "critical_damage", "value": 150, "positive": true},
+                                        {"url_name": "zoom", "value": -45, "positive": false}]}
+              }
+            ]
+          }
+        }
+        """.data(using: .utf8)!
+        let val = RivenGrader.parseAndScoreAuctions(auctionsJSON, weaponSlug: "torid",
+                                                    targetPositives: ["critical_chance", "critical_damage"],
+                                                    targetHasNegative: true)
+        t.checkEqual(val.floorBuyout, 450, "Floor buyout is cheapest unrolled 450p")
+        t.checkEqual(val.similarMedianPlat, 1800, "Similar CC+CD-curse median is 1800p")
+    }
+
+    await t.group("Phase 6: MasteryMath XP formulas & FoundryStore crafting readiness") {
+        t.checkEqual(MasteryMath.xpRequired(forRank: 1), 2_500, "MR 1 = 2,500 XP")
+        t.checkEqual(MasteryMath.xpRequired(forRank: 30), 2_250_000, "MR 30 = 2,250,000 XP")
+        t.checkEqual(MasteryMath.xpRequired(forRank: 31), 2_397_500, "Legendary 1 = 2,397,500 XP")
+        t.checkEqual(MasteryMath.rank(forXP: 2_400_000).label, "Legendary 1", "Rank label for 2.4M XP")
+
+        let wfJSON = """
+        [
+          {
+            "name": "Ash Prime",
+            "masterable": true,
+            "masteryReq": 0,
+            "buildPrice": 25000,
+            "components": [
+              {"uniqueName": "/Lotus/Types/Recipes/WarframeRecipes/AshPrimeBlueprint", "itemCount": 1},
+              {"uniqueName": "/Lotus/Types/Recipes/WarframeRecipes/AshPrimeSystemsComponent", "itemCount": 1},
+              {"uniqueName": "/Lotus/Types/Items/MiscItems/OrokinCell", "itemCount": 1}
+            ]
+          },
+          {
+            "name": "Kuva Bramma",
+            "masterable": true,
+            "masteryReq": 15
+          }
+        ]
+        """.data(using: .utf8)!
+        let parsed = MasteryMath.parseCategoryJSON(wfJSON, categoryLabel: "Warframes")
+        let ash = parsed.first { $0.name == "Ash Prime" }
+        t.checkEqual(ash?.masteryXP, 6_000, "Warframe awards 6,000 Mastery XP")
+        t.check(ash?.components.contains(where: { $0.name == "Ash Prime Systems Blueprint" }) == true, "Unique component path resolved to canonical Blueprint name")
+
+        let weaponsParsed = MasteryMath.parseCategoryJSON(wfJSON, categoryLabel: "Primary")
+        t.checkEqual(weaponsParsed.first(where: { $0.name == "Kuva Bramma" })?.masteryXP, 4_000, "Rank-40 Kuva weapon awards 4,000 Mastery XP")
+
+        let foundry = FoundryStore(directory: tmpBase.appendingPathComponent("foundry-test"))
+        let inv = InventoryStore(directory: tmpBase.appendingPathComponent("foundry-inv"))
+        if let ash {
+            t.check(!foundry.isReadyToCraft(ash, inventory: inv), "Not ready before parts owned")
+            inv.setCount(1, for: "Ash Prime Blueprint")
+            inv.setCount(1, for: "Ash Prime Systems Blueprint")
+            t.check(foundry.isReadyToCraft(ash, inventory: inv), "Ready to craft once tracked Prime blueprints are owned")
+        }
+    }
+}
+
+func runOnlineTests(_ t: TestSuite) async {
+    await t.group("Online endpoints (--online)") {
+        let urls = [
+            "https://api.warframestat.us/wfinfo/prices",
+            "https://drops.warframestat.us/data/info.json",
+            "https://api.warframe.market/v2/versions"
+        ]
+        for s in urls {
+            var req = URLRequest(url: URL(string: s)!)
+            req.setValue("RelicLens/1.4-test", forHTTPHeaderField: "User-Agent")
+            let ok = (try? await URLSession.shared.data(for: req)).map { ($0.1 as? HTTPURLResponse)?.statusCode == 200 } ?? false
+            t.check(ok, "GET \(s) returned 200")
+        }
+    }
+}

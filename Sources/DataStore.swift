@@ -1,9 +1,12 @@
+// Loads and caches WFInfo's public price and relic feeds, WFCD's relic drop tables,
+// localized item names, relic EV/ducat maths, pick-advisor ranking and price search.
+
 import Foundation
 import SwiftUI
 
 // MARK: - Models
 
-enum Rarity: String, Hashable {
+enum Rarity: String, Hashable, Sendable {
     case common, uncommon, rare
 
     var label: String { rawValue.capitalized }
@@ -17,7 +20,7 @@ enum Rarity: String, Hashable {
     }
 }
 
-enum Refinement: String, CaseIterable, Identifiable {
+enum Refinement: String, CaseIterable, Identifiable, Sendable {
     case intact, exceptional, flawless, radiant
 
     var id: String { rawValue }
@@ -50,25 +53,109 @@ struct RewardItem: Hashable, Sendable {
     var vaulted: Bool
 }
 
-struct Drop: Hashable {
+struct Drop: Hashable, Sendable {
     let rarity: Rarity
     let name: String
 }
 
-struct Relic: Identifiable {
+struct Relic: Identifiable, Sendable {
     let id: String          // e.g. "Axi A1"
     let vaulted: Bool
     let drops: [Drop]
 }
 
-enum PickMode: String, CaseIterable, Identifiable {
-    case cheap, best
+struct PrimeSetPart: Hashable, Sendable {
+    let name: String        // canonical name, e.g. "Ash Prime Systems Blueprint"
+    let requiredCount: Int
+    let ducats: Int?
+    let vaulted: Bool
+}
+
+struct PrimeSet: Identifiable, Hashable, Sendable {
+    let id: String          // e.g. "Ash Prime"
+    var setMarketName: String { "\(id) Set" }
+    let type: String        // e.g. "Warframes", "Melee"
+    let vaulted: Bool
+    let parts: [PrimeSetPart]
+}
+
+struct FarmSource: Codable, Hashable, Sendable, Identifiable {
+    var id: String { "\(place)|\(refinement ?? "")|\(String(format: "%.2f", chance))" }
+    let place: String
+    let rarity: String
+    let chance: Double      // percentage, 0–100
+    let refinement: String? // non-nil when dropped pre-refined (e.g. "Radiant" in ESO)
+}
+
+enum PickMode: String, CaseIterable, Identifiable, Sendable {
+    case cheap, best, ducats
     var id: String { rawValue }
-    var short: String { self == .cheap ? "Cheap run" : "Best crack" }
+    var short: String {
+        switch self {
+        case .cheap: return "Cheap run"
+        case .best: return "Best crack"
+        case .ducats: return "Ducat run"
+        }
+    }
     var explanation: String {
         switch self {
-        case .cheap: return "Recommends your least valuable relic, so you burn as little plat as possible and hope your squad opens something better."
-        case .best: return "Recommends the relic with the highest average plat per crack."
+        case .cheap:
+            return "Recommends your least valuable relic, so you burn as little plat as possible and hope your squad opens something better."
+        case .best:
+            return "Recommends the relic with the highest average plat per crack."
+        case .ducats:
+            return "Recommends the relic with the highest average ducats per crack for Baro Ki'Teer, and highlights high-ducat rewards."
+        }
+    }
+}
+
+enum GameLanguage: String, CaseIterable, Identifiable, Sendable {
+    case en = "en"
+    case de = "de"
+    case fr = "fr"
+    case es = "es"
+    case it = "it"
+    case pt = "pt"
+    case pl = "pl"
+    case ru = "ru"
+    case uk = "uk"
+    case ko = "ko"
+    case zhHans = "zh-hans"
+    case zhHant = "zh-hant"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .en: return "English"
+        case .de: return "Deutsch"
+        case .fr: return "Français"
+        case .es: return "Español"
+        case .it: return "Italiano"
+        case .pt: return "Português"
+        case .pl: return "Polski"
+        case .ru: return "Русский"
+        case .uk: return "Українська"
+        case .ko: return "한국어"
+        case .zhHans: return "简体中文"
+        case .zhHant: return "繁體中文"
+        }
+    }
+
+    var visionCodes: [String] {
+        switch self {
+        case .en: return ["en-US"]
+        case .de: return ["de-DE", "en-US"]
+        case .fr: return ["fr-FR", "en-US"]
+        case .es: return ["es-ES", "en-US"]
+        case .it: return ["it-IT", "en-US"]
+        case .pt: return ["pt-BR", "en-US"]
+        case .pl: return ["pl-PL", "en-US"]
+        case .ru: return ["ru-RU", "en-US"]
+        case .uk: return ["uk-UA", "en-US"]
+        case .ko: return ["ko-KR", "en-US"]
+        case .zhHans: return ["zh-Hans", "en-US"]
+        case .zhHant: return ["zh-Hant", "en-US"]
         }
     }
 }
@@ -84,7 +171,9 @@ struct RelicSpot: Identifiable {
     let bestChanceIntact: Double
     let bestChanceRadiant: Double
     let refinement: Refinement?
-    let value: Double          // what cracking it "costs" you: max(average drop value, relic's own price)
+    let value: Double          // what cracking it "costs" you in plat
+    let ducatValue: Double     // average ducats per crack
+    let mode: PickMode
     let rank: Int              // 1 = recommended for the current pick mode
     let isPick: Bool
     let tier: Int              // 0 cheap (green), 1 medium (yellow), 2 valuable (red), relative to what's on screen
@@ -106,9 +195,11 @@ struct RelicDetailInfo {
     let vaulted: Bool
     let refinement: Refinement?
     let rows: [DetailRow]
-    let evs: [Double]          // intact, exceptional, flawless, radiant
+    let evs: [Double]          // intact, exceptional, flawless, radiant (plat)
+    let ducatEvs: [Double]     // intact, exceptional, flawless, radiant (ducats)
     let evShare: Double
     let relicPlat: Double?
+    let farmSources: [FarmSource]
     let verdict: String
     let rect: CGRect
 }
@@ -122,20 +213,25 @@ struct IndexEntry: Sendable {
     let name: String
 }
 
-struct PriceRow: Identifiable {
+struct PriceRow: Identifiable, Hashable {
     var id: String { name }
     let name: String
     let plat: Double?
     let volume: Int?
     let ducats: Int?
 
-    var marketURL: URL {
-        let slug = name.lowercased()
+    var slug: String { Self.marketSlug(for: name) }
+
+    static func marketSlug(for name: String) -> String {
+        name.lowercased()
             .replacingOccurrences(of: "&", with: "and")
             .replacingOccurrences(of: "'", with: "")
             .replacingOccurrences(of: "-", with: "_")
             .replacingOccurrences(of: " ", with: "_")
-        return URL(string: "https://warframe.market/items/\(slug)") ?? URL(string: "https://warframe.market")!
+    }
+
+    var marketURL: URL {
+        URL(string: "https://warframe.market/items/\(slug)") ?? URL(string: "https://warframe.market")!
     }
 }
 
@@ -153,11 +249,79 @@ private func num(_ v: Any?) -> Double? {
     return nil
 }
 
+// MARK: - WFCD Drop Table Parser
+
+enum DropTableParser {
+    private static let refinementSuffixes = ["Intact", "Exceptional", "Flawless", "Radiant"]
+
+    /// Parses WFCD's `all.slim.json` (`[{place, item, rarity, chance}]`) into farm locations
+    /// keyed by relic ID (e.g. `"Lith S18"` or `"Requiem Eterna"`).
+    static func parseSlimJSON(_ data: Data) -> [String: [FarmSource]] {
+        guard let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            return [:]
+        }
+        var grouped: [String: Set<FarmSource>] = [:]
+        for entry in arr {
+            guard let item = entry["item"] as? String, item.contains("Relic"),
+                  let rawPlace = entry["place"] as? String else { continue }
+            let chance = num(entry["chance"]) ?? 0
+            guard chance > 0 else { continue }
+            let rarity = (entry["rarity"] as? String) ?? "Common"
+
+            let (relicID, ref) = parseRelicItemName(item)
+            guard !relicID.isEmpty else { continue }
+            let cleanPlace = stripHTML(rawPlace)
+            let src = FarmSource(place: cleanPlace, rarity: rarity, chance: chance, refinement: ref)
+            grouped[relicID, default: []].insert(src)
+        }
+
+        var result: [String: [FarmSource]] = [:]
+        for (k, set) in grouped {
+            result[k] = set.sorted {
+                if abs($0.chance - $1.chance) > 0.001 { return $0.chance > $1.chance }
+                return $0.place < $1.place
+            }
+        }
+        return result
+    }
+
+    static func parseRelicItemName(_ item: String) -> (relicID: String, refinement: String?) {
+        var s = item.trimmingCharacters(in: .whitespacesAndNewlines)
+        var foundRef: String?
+        for r in refinementSuffixes {
+            let tag = "(\(r))"
+            if s.hasSuffix(tag) {
+                foundRef = r
+                s = String(s.dropLast(tag.count)).trimmingCharacters(in: .whitespaces)
+                break
+            }
+        }
+        if s.hasSuffix(" Relic") {
+            s = String(s.dropLast(" Relic".count)).trimmingCharacters(in: .whitespaces)
+        }
+        return (s, foundRef)
+    }
+
+    static func stripHTML(_ s: String) -> String {
+        guard s.contains("<") else { return s }
+        var out = ""
+        out.reserveCapacity(s.count)
+        var inside = false
+        for ch in s {
+            if ch == "<" { inside = true; continue }
+            if ch == ">" { inside = false; continue }
+            if !inside { out.append(ch) }
+        }
+        return out
+    }
+}
+
 // MARK: - Store
 
-/// Loads WFInfo's public data feeds (hosted by Warframe Community Developers):
+/// Loads WFInfo's public data feeds and WFCD's drop tables:
 ///  - prices: warframe.market averages + 48h volume, refreshed every ~2 hours
-///  - filtered_items: every relic's contents, ducat values and vaulted status
+///  - filtered_items: every relic's contents, prime sets, ducat values and vaulted status
+///  - drops.warframestat.us/data/all.slim.json: mission/bounty drop chances for each relic
 @MainActor
 final class DataStore: ObservableObject {
     static let shared = DataStore()
@@ -165,21 +329,40 @@ final class DataStore: ObservableObject {
     @Published private(set) var items: [String: RewardItem] = [:]
     @Published private(set) var relics: [Relic] = []
     @Published private(set) var relicByID: [String: Relic] = [:]
+    @Published private(set) var sets: [PrimeSet] = []
+    @Published private(set) var relicDrops: [String: [FarmSource]] = [:]
     @Published private(set) var statusText = "Prices: loading…"
+    @Published private(set) var dropsStatusText = "Drop tables: loading…"
 
     private(set) var priceMap: [String: (plat: Double, vol: Int)] = [:]
     private(set) var matchIndex: [IndexEntry] = []
+    /// Includes prime sets, relics and all tradeable items for Inventory / Profile grid scanning.
+    private(set) var fullGridIndex: [IndexEntry] = []
     private(set) var customWords: [String] = []
+    private var localizedAliases: [String: String] = [:]   // localized name -> canonical English name
+    private(set) var activeLanguage: GameLanguage = .en
+
+    /// Optional callback invoked each time fresh prices arrive (used by AlertStore).
+    var onPricesUpdated: (([String: (plat: Double, vol: Int)]) -> Void)?
 
     private let pricesURL = URL(string: "https://api.warframestat.us/wfinfo/prices")!
     private let itemsURL = URL(string: "https://api.warframestat.us/wfinfo/filtered_items")!
+    private let dropsInfoURL = URL(string: "https://drops.warframestat.us/data/info.json")!
+    private let dropsSlimURL = URL(string: "https://drops.warframestat.us/data/all.slim.json")!
     private var refreshTimer: Timer?
 
-    private var cacheDir: URL {
+    static var appSupportDir: URL {
         let d = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/RelicLens")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
+    }
+
+    private var cacheDir: URL { Self.appSupportDir }
+
+    static var userAgent: String {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4"
+        return "RelicLens/\(v)"
     }
 
     func start() {
@@ -188,23 +371,46 @@ final class DataStore: ObservableObject {
         if let pd = try? Data(contentsOf: p), let fd = try? Data(contentsOf: f) {
             apply(prices: pd, filtered: fd, source: "cached")
         }
-        Task { await refresh() }
+        let cachedDrops = cacheDir.appendingPathComponent("relic_drops_parsed.json")
+        if let dd = try? Data(contentsOf: cachedDrops),
+           let parsed = try? JSONDecoder().decode([String: [FarmSource]].self, from: dd) {
+            relicDrops = parsed
+            dropsStatusText = "Drop tables: \(parsed.count) relics (cached)"
+        }
+        let savedLang = GameLanguage(rawValue: UserDefaults.standard.string(forKey: "gameLanguage") ?? "en") ?? .en
+        if savedLang != .en {
+            Task { await setLanguage(savedLang) }
+        }
+        Task {
+            await refresh()
+            await refreshDropTables()
+        }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2 * 3600, repeats: true) { _ in
-            Task { @MainActor in await DataStore.shared.refresh() }
+            Task { @MainActor in
+                await DataStore.shared.refresh()
+                await DataStore.shared.refreshDropTables()
+            }
         }
     }
 
+    private func makeRequest(_ url: URL, headers: [String: String] = [:]) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 30
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        return req
+    }
+
     func refresh() async {
-        let pu = pricesURL
-        let iu = itemsURL
         do {
-            async let p = URLSession.shared.data(from: pu)
-            async let f = URLSession.shared.data(from: iu)
+            async let p = URLSession.shared.data(for: makeRequest(pricesURL))
+            async let f = URLSession.shared.data(for: makeRequest(itemsURL))
             let (pd, _) = try await p
             let (fd, _) = try await f
             try? pd.write(to: cacheDir.appendingPathComponent("prices.json"))
             try? fd.write(to: cacheDir.appendingPathComponent("filtered_items.json"))
             apply(prices: pd, filtered: fd, source: "updated")
+            onPricesUpdated?(priceMap)
         } catch {
             if items.isEmpty {
                 statusText = "Prices: couldn't download (\(error.localizedDescription))"
@@ -214,7 +420,91 @@ final class DataStore: ObservableObject {
         }
     }
 
-    static func canonical(_ n: String, _ type: String) -> String {
+    /// Downloads WFCD's public drop table only when `info.json`'s hash has changed.
+    func refreshDropTables() async {
+        let hashFile = cacheDir.appendingPathComponent("relic_drops_hash.txt")
+        let parsedFile = cacheDir.appendingPathComponent("relic_drops_parsed.json")
+        do {
+            let (infoData, _) = try await URLSession.shared.data(for: makeRequest(dropsInfoURL))
+            let remoteHash = ((try? JSONSerialization.jsonObject(with: infoData)) as? [String: Any])?["hash"] as? String
+            let localHash = (try? String(contentsOf: hashFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let remoteHash, remoteHash == localHash, !relicDrops.isEmpty {
+                dropsStatusText = "Drop tables: \(relicDrops.count) relics (up to date)"
+                return
+            }
+            let slimURL = dropsSlimURL
+            let req = makeRequest(slimURL)
+            let (slimData, _) = try await URLSession.shared.data(for: req)
+            let parsed = await Task.detached(priority: .utility) {
+                DropTableParser.parseSlimJSON(slimData)
+            }.value
+            guard !parsed.isEmpty else { return }
+            relicDrops = parsed
+            if let encoded = try? JSONEncoder().encode(parsed) {
+                try? encoded.write(to: parsedFile, options: .atomic)
+            }
+            if let remoteHash {
+                try? remoteHash.write(to: hashFile, atomically: true, encoding: .utf8)
+            }
+            dropsStatusText = "Drop tables: \(parsed.count) relics (updated)"
+        } catch {
+            if relicDrops.isEmpty {
+                dropsStatusText = "Drop tables: couldn't download"
+            }
+        }
+    }
+
+    /// Loads localized item names from warframe.market `/v2/items` so non-English game screens
+    /// match back to canonical English items and prices.
+    func setLanguage(_ lang: GameLanguage) async {
+        activeLanguage = lang
+        if lang == .en {
+            localizedAliases = [:]
+            rebuildIndexes()
+            return
+        }
+        let cacheFile = cacheDir.appendingPathComponent("wfm_i18n_\(lang.rawValue).json")
+        if let data = try? Data(contentsOf: cacheFile),
+           let cached = try? JSONDecoder().decode([String: String].self, from: data), !cached.isEmpty {
+            localizedAliases = cached
+            rebuildIndexes()
+        }
+        let url = URL(string: "https://api.warframe.market/v2/items")!
+        let req = makeRequest(url, headers: ["Language": lang.rawValue, "Platform": "pc", "Accept": "application/json"])
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return }
+        let aliases = await Task.detached(priority: .utility) { () -> [String: String] in
+            guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let arr = root["data"] as? [[String: Any]] else { return [:] }
+            var map: [String: String] = [:]
+            for item in arr {
+                guard let i18n = item["i18n"] as? [String: Any],
+                      let enObj = i18n["en"] as? [String: Any],
+                      let enName = enObj["name"] as? String,
+                      let locObj = i18n[lang.rawValue] as? [String: Any],
+                      let locName = locObj["name"] as? String,
+                      locName != enName else { continue }
+                map[locName] = enName
+            }
+            return map
+        }.value
+        guard !aliases.isEmpty else { return }
+        localizedAliases = aliases
+        if let enc = try? JSONEncoder().encode(aliases) {
+            try? enc.write(to: cacheFile, options: .atomic)
+        }
+        rebuildIndexes()
+    }
+
+    /// Synchronous entry point for unit tests.
+    func loadForTesting(prices pd: Data, filtered fd: Data, slimDrops: Data? = nil) {
+        apply(prices: pd, filtered: fd, source: "test")
+        if let slimDrops {
+            relicDrops = DropTableParser.parseSlimJSON(slimDrops)
+        }
+    }
+
+    nonisolated static func canonical(_ n: String, _ type: String) -> String {
         if n.hasSuffix("Blueprint") { return n }
         if type == "Warframes", ["Neuroptics", "Chassis", "Systems"].contains(where: { n.hasSuffix($0) }) {
             return n + " Blueprint"
@@ -242,25 +532,37 @@ final class DataStore: ObservableObject {
 
         var its: [String: RewardItem] = [:]
         var partType: [String: String] = [:]
+        var parsedSets: [PrimeSet] = []
 
         if let eq = root["eqmt"] as? [String: Any] {
-            for (_, sv) in eq {
+            for (setName, sv) in eq {
                 guard let so = sv as? [String: Any] else { continue }
                 let type = so["type"] as? String ?? ""
+                let setVaulted = so["vaulted"] as? Bool ?? false
                 guard let parts = so["parts"] as? [String: Any] else { continue }
+                var setParts: [PrimeSetPart] = []
                 for (pn, pv) in parts {
                     let po = pv as? [String: Any] ?? [:]
                     partType[pn] = type
                     let cn = Self.canonical(pn, type)
                     let price = pm[cn] ?? pm[pn]
+                    let duc = num(po["ducats"]).map { Int($0) }
+                    let pVaulted = po["vaulted"] as? Bool ?? false
+                    let reqCount = max(1, Int(num(po["count"]) ?? 1))
                     its[cn] = RewardItem(name: cn,
                                          plat: price?.plat,
                                          volume: price?.vol,
-                                         ducats: num(po["ducats"]).map { Int($0) },
-                                         vaulted: po["vaulted"] as? Bool ?? false)
+                                         ducats: duc,
+                                         vaulted: pVaulted)
+                    setParts.append(PrimeSetPart(name: cn, requiredCount: reqCount, ducats: duc, vaulted: pVaulted))
+                }
+                if setName.contains("Prime"), !setParts.isEmpty {
+                    setParts.sort { $0.name < $1.name }
+                    parsedSets.append(PrimeSet(id: setName, type: type, vaulted: setVaulted, parts: setParts))
                 }
             }
         }
+        parsedSets.sort { $0.id < $1.id }
 
         if let ign = root["ignored_items"] as? [String: Any] {
             for (n, _) in ign where its[n] == nil {
@@ -298,14 +600,38 @@ final class DataStore: ObservableObject {
         priceMap = pm
         items = its
         relics = rel
+        sets = parsedSets
         relicByID = Dictionary(uniqueKeysWithValues: rel.map { ($0.id, $0) })
-        matchIndex = its.keys.map { IndexEntry(norm: Matcher.norm($0), name: $0) }
-        customWords = Array(Set(its.keys.flatMap { $0.split(separator: " ").map(String.init) }))
+        rebuildIndexes()
 
         let f = DateFormatter()
         f.dateStyle = .none
         f.timeStyle = .short
         statusText = "Prices: \(pm.count) items, \(rel.count) relics (\(source) \(f.string(from: Date())))"
+    }
+
+    private func rebuildIndexes() {
+        var idx = items.keys.map { IndexEntry(norm: Matcher.norm($0), name: $0) }
+        var fullNames = Set(items.keys).union(priceMap.keys)
+        for s in sets { fullNames.insert(s.id) }
+        var gridIdx = fullNames.map { IndexEntry(norm: Matcher.norm($0), name: $0) }
+        var wordPool = Set(items.keys.flatMap { $0.split(separator: " ").map(String.init) })
+
+        for (locName, enName) in localizedAliases {
+            let n = Matcher.norm(locName)
+            guard !n.isEmpty else { continue }
+            if items[enName] != nil {
+                idx.append(IndexEntry(norm: n, name: enName))
+            }
+            if fullNames.contains(enName) {
+                gridIdx.append(IndexEntry(norm: n, name: enName))
+            }
+            for w in locName.split(separator: " ") { wordPool.insert(String(w)) }
+        }
+
+        matchIndex = idx
+        fullGridIndex = gridIdx
+        customWords = Array(wordPool)
     }
 
     // MARK: Queries
@@ -314,11 +640,26 @@ final class DataStore: ObservableObject {
         r.drops.reduce(0) { $0 + ref.chance($1.rarity) * (items[$1.name]?.plat ?? 0) }
     }
 
+    func evDucats(_ r: Relic, _ ref: Refinement) -> Double {
+        r.drops.reduce(0) { $0 + ref.chance($1.rarity) * Double(items[$1.name]?.ducats ?? 0) }
+    }
+
     /// Expected value when everyone in the squad cracks the same relic and you take the best reward.
     func evShare(_ r: Relic, _ ref: Refinement, players: Int = 4) -> Double {
         let outcomes = r.drops
             .map { (v: items[$0.name]?.plat ?? 0, p: ref.chance($0.rarity)) }
             .sorted { $0.v < $1.v }
+        return expectedBestOfSquad(outcomes: outcomes, players: players)
+    }
+
+    func evShareDucats(_ r: Relic, _ ref: Refinement, players: Int = 4) -> Double {
+        let outcomes = r.drops
+            .map { (v: Double(items[$0.name]?.ducats ?? 0), p: ref.chance($0.rarity)) }
+            .sorted { $0.v < $1.v }
+        return expectedBestOfSquad(outcomes: outcomes, players: players)
+    }
+
+    private func expectedBestOfSquad(outcomes: [(v: Double, p: Double)], players: Int) -> Double {
         var cum = 0.0, prevPow = 0.0, e = 0.0
         for o in outcomes {
             cum += o.p
@@ -333,8 +674,44 @@ final class DataStore: ObservableObject {
         priceMap["\(r.id) Relic"]?.plat
     }
 
-    func bestDrop(_ r: Relic) -> Drop? {
-        r.drops.max { (items[$0.name]?.plat ?? -1) < (items[$1.name]?.plat ?? -1) }
+    func bestDrop(_ r: Relic, mode: PickMode = .best) -> Drop? {
+        if mode == .ducats {
+            return r.drops.max {
+                (items[$0.name]?.ducats ?? -1, items[$0.name]?.plat ?? -1)
+                    < (items[$1.name]?.ducats ?? -1, items[$1.name]?.plat ?? -1)
+            }
+        }
+        return r.drops.max { (items[$0.name]?.plat ?? -1) < (items[$1.name]?.plat ?? -1) }
+    }
+
+    /// Picks the best reward card on a fissure reward screen for the chosen mode.
+    static func bestRewardID(matches: [RewardMatch], mode: PickMode) -> UUID? {
+        if mode == .ducats {
+            return matches.max { a, b in
+                (a.item.ducats ?? -1, a.item.plat ?? -1) < (b.item.ducats ?? -1, b.item.plat ?? -1)
+            }?.id
+        }
+        return matches.max { a, b in
+            (a.item.plat ?? -1, a.item.ducats ?? 0) < (b.item.plat ?? -1, b.item.ducats ?? 0)
+        }?.id
+    }
+
+    /// Relics that drop a given canonical reward name, unvaulted first.
+    func relicsDropping(_ itemName: String) -> [(relic: Relic, rarity: Rarity)] {
+        var out: [(Relic, Rarity)] = []
+        for r in relics {
+            if let d = r.drops.first(where: { $0.name == itemName }) {
+                out.append((r, d.rarity))
+            }
+        }
+        return out.sorted {
+            if $0.0.vaulted != $1.0.vaulted { return !$0.0.vaulted }
+            return $0.0.id < $1.0.id
+        }
+    }
+
+    func farmLocations(for relicID: String) -> [FarmSource] {
+        relicDrops[relicID] ?? []
     }
 
     /// What cracking this relic costs you: the higher of its average drop value and what
@@ -351,31 +728,46 @@ final class DataStore: ObservableObject {
         let gridHits = leftHits.count >= 2 ? leftHits : hits
         let selectedHit = leftHits.count >= 2 ? rightHits.first : nil
 
-        // Rank each distinct relic on screen.
-        var values: [String: Double] = [:]
+        var platValues: [String: Double] = [:]
+        var ducatValues: [String: Double] = [:]
         for h in gridHits {
             guard let r = relicByID[h.relicID] else { continue }
-            values[h.relicID] = relicValue(r, h.refinement)
+            platValues[h.relicID] = relicValue(r, h.refinement)
+            ducatValues[h.relicID] = evDucats(r, h.refinement ?? .intact)
         }
-        let ascending = values.keys.sorted { (values[$0] ?? 0) < (values[$1] ?? 0) }
-        let ordered = mode == .cheap ? ascending : Array(ascending.reversed())
+
+        let ascendingPlat = platValues.keys.sorted { (platValues[$0] ?? 0) < (platValues[$1] ?? 0) }
+        let ordered: [String]
+        switch mode {
+        case .cheap:
+            ordered = ascendingPlat
+        case .best:
+            ordered = Array(ascendingPlat.reversed())
+        case .ducats:
+            ordered = ducatValues.keys.sorted { a, b in
+                let da = ducatValues[a] ?? 0, db = ducatValues[b] ?? 0
+                if abs(da - db) > 0.01 { return da > db }
+                return (platValues[a] ?? 0) < (platValues[b] ?? 0)
+            }
+        }
+
         var candidates = ordered
-        if mode == .cheap && protectVaulted {
+        if (mode == .cheap || mode == .ducats) && protectVaulted {
             let open = ordered.filter { !(relicByID[$0]?.vaulted ?? false) }
             if !open.isEmpty { candidates = open + ordered.filter { relicByID[$0]?.vaulted ?? false } }
         }
         var rank: [String: Int] = [:]
         for (i, id) in candidates.enumerated() { rank[id] = i + 1 }
         var tier: [String: Int] = [:]
-        let n = max(ascending.count - 1, 1)
-        for (i, id) in ascending.enumerated() {
+        let n = max(ascendingPlat.count - 1, 1)
+        for (i, id) in ascendingPlat.enumerated() {
             let f = Double(i) / Double(n)
-            tier[id] = ascending.count < 3 ? (i == 0 ? 0 : 2) : (f < 0.34 ? 0 : (f < 0.67 ? 1 : 2))
+            tier[id] = ascendingPlat.count < 3 ? (i == 0 ? 0 : 2) : (f < 0.34 ? 0 : (f < 0.67 ? 1 : 2))
         }
 
         let grid: [RelicSpot] = gridHits.compactMap { h in
             guard let r = relicByID[h.relicID] else { return nil }
-            let best = bestDrop(r)
+            let best = bestDrop(r, mode: mode)
             let rk = rank[h.relicID] ?? 99
             return RelicSpot(name: r.id,
                              vaulted: r.vaulted,
@@ -385,7 +777,9 @@ final class DataStore: ObservableObject {
                              bestChanceIntact: best.map { Refinement.intact.chance($0.rarity) } ?? 0,
                              bestChanceRadiant: best.map { Refinement.radiant.chance($0.rarity) } ?? 0,
                              refinement: h.refinement,
-                             value: values[h.relicID] ?? 0,
+                             value: platValues[h.relicID] ?? 0,
+                             ducatValue: ducatValues[h.relicID] ?? 0,
+                             mode: mode,
                              rank: rk,
                              isPick: rk == 1,
                              tier: tier[h.relicID] ?? 1,
@@ -399,13 +793,24 @@ final class DataStore: ObservableObject {
                     DetailRow(rarity: d.rarity, name: d.name, plat: items[d.name]?.plat, ducats: items[d.name]?.ducats,
                               chances: Refinement.allCases.map { $0.chance(d.rarity) })
                 }
-                .sorted { ($0.plat ?? -1) > ($1.plat ?? -1) }
+                .sorted {
+                    if mode == .ducats {
+                        return ($0.ducats ?? -1, $0.plat ?? -1) > ($1.ducats ?? -1, $1.plat ?? -1)
+                    }
+                    return ($0.plat ?? -1) > ($1.plat ?? -1)
+                }
             let v = relicValue(r, s.refinement)
             let verdict: String
             if let rk = rank[r.id], !gridHits.isEmpty {
-                verdict = rk == 1
-                    ? (mode == .cheap ? "✓ Cheapest relic on screen: good one to burn" : "✓ Best relic on screen to crack")
-                    : "#\(rk) of \(rank.count) on screen for \(mode.short.lowercased())"
+                if rk == 1 {
+                    switch mode {
+                    case .cheap: verdict = "✓ Cheapest relic on screen: good one to burn"
+                    case .best: verdict = "✓ Best relic on screen to crack"
+                    case .ducats: verdict = "✓ Highest ducats per crack on screen"
+                    }
+                } else {
+                    verdict = "#\(rk) of \(rank.count) on screen for \(mode.short.lowercased())"
+                }
             } else if v < 3 {
                 verdict = "Cheap to run"
             } else if v < 10 {
@@ -413,9 +818,17 @@ final class DataStore: ObservableObject {
             } else {
                 verdict = "Valuable: consider selling it or radsharing"
             }
-            detail = RelicDetailInfo(name: r.id, vaulted: r.vaulted, refinement: s.refinement, rows: rows,
-                                     evs: Refinement.allCases.map { ev(r, $0) }, evShare: evShare(r, .radiant),
-                                     relicPlat: relicPrice(r), verdict: verdict, rect: s.rect)
+            detail = RelicDetailInfo(name: r.id,
+                                     vaulted: r.vaulted,
+                                     refinement: s.refinement,
+                                     rows: rows,
+                                     evs: Refinement.allCases.map { ev(r, $0) },
+                                     ducatEvs: Refinement.allCases.map { evDucats(r, $0) },
+                                     evShare: evShare(r, .radiant),
+                                     relicPlat: relicPrice(r),
+                                     farmSources: Array(farmLocations(for: r.id).prefix(3)),
+                                     verdict: verdict,
+                                     rect: s.rect)
         }
         return (grid, detail)
     }

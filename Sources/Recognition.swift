@@ -1,10 +1,13 @@
+// Reads text from Warframe screenshots with Apple Vision and matches relic rewards,
+// relic grids, inventory/mastery tiles, picked rewards, currency counters, trades and rivens.
+
 import Foundation
 import CoreGraphics
 import Vision
 
 /// A line of text read off the screen. `rect` is normalised (0–1) with a TOP-LEFT origin,
 /// relative to the whole captured image (the Warframe window).
-struct OCRLine: Sendable {
+struct OCRLine: Sendable, Equatable {
     let text: String
     let rect: CGRect
 }
@@ -17,18 +20,20 @@ struct RewardMatch: Identifiable, Sendable {
 }
 
 enum OCR {
-    /// Reads text with Apple's on-device Vision framework. Only the middle band of the
-    /// screen is read, which is where the fissure reward names sit.
+    /// Reads text with Apple's on-device Vision framework. For fissure rewards only the
+    /// middle band of the screen is read; fullScreen reads the whole window.
     static func recognize(_ source: CGImage, customWords: [String], fullScreen: Bool = false,
-                          fast: Bool = false, maxWidth: Int? = nil) throws -> [OCRLine] {
+                          fast: Bool = false, maxWidth: Int? = nil,
+                          languages: [String] = ["en-US"]) throws -> [OCRLine] {
         var image = source
         if let mw = maxWidth, source.width > mw, let small = downscale(source, width: mw) {
             image = small
         }
-        let top: CGFloat = fullScreen ? 0 : 0.12
-        let bottom: CGFloat = fullScreen ? 1 : 0.80
+        let top: CGFloat = fullScreen ? 0 : 0.10
+        let bottom: CGFloat = fullScreen ? 1 : 0.84
         let W = image.width
         let H = image.height
+        let aspect = H > 0 ? CGFloat(W) / CGFloat(H) : 1.6
         let cropRect = CGRect(x: 0, y: Int(CGFloat(H) * top), width: W, height: Int(CGFloat(H) * (bottom - top)))
         let crop = fullScreen ? image : (image.cropping(to: cropRect) ?? image)
         let usedTop: CGFloat = crop === image ? 0 : top
@@ -37,9 +42,13 @@ enum OCR {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = fast ? .fast : .accurate
         req.usesLanguageCorrection = !fast
-        req.recognitionLanguages = ["en-US"]
-        req.minimumTextHeight = fast ? 0.006 : 0.008
-        if !fast { req.customWords = customWords }
+        req.recognitionLanguages = languages.isEmpty ? ["en-US"] : languages
+        if aspect > 2.1 {
+            req.minimumTextHeight = fast ? 0.0045 : 0.006
+        } else {
+            req.minimumTextHeight = fast ? 0.006 : 0.008
+        }
+        if !fast, !customWords.isEmpty { req.customWords = customWords }
 
         try VNImageRequestHandler(cgImage: crop, options: [:]).perform([req])
         let obs = req.results ?? []
@@ -99,21 +108,30 @@ enum Thumb {
 }
 
 enum Matcher {
-    /// Upper-cases, strips punctuation and fixes common OCR digit/letter swaps.
+    /// Upper-cases, strips punctuation, fixes common OCR digit/letter swaps on Latin text,
+    /// and preserves non-ASCII letters so localized game languages match cleanly too.
     static func norm(_ s: String) -> [UInt8] {
         var out: [UInt8] = []
         var lastSpace = true
-        for u in s.uppercased().utf8 {
-            var c = u
-            switch c {
-            case 48: c = 79   // 0 -> O
-            case 49: c = 73   // 1 -> I
-            case 53: c = 83   // 5 -> S
-            case 56: c = 66   // 8 -> B
-            default: break
-            }
-            if c >= 65 && c <= 90 {
-                out.append(c)
+        for scalar in s.uppercased().unicodeScalars {
+            if scalar.isASCII {
+                var c = UInt8(scalar.value)
+                switch c {
+                case 48: c = 79   // 0 -> O
+                case 49: c = 73   // 1 -> I
+                case 53: c = 83   // 5 -> S
+                case 56: c = 66   // 8 -> B
+                default: break
+                }
+                if c >= 65 && c <= 90 {
+                    out.append(c)
+                    lastSpace = false
+                } else if !lastSpace {
+                    out.append(32)
+                    lastSpace = true
+                }
+            } else if CharacterSet.letters.contains(scalar) {
+                for b in String(scalar).utf8 { out.append(b) }
                 lastSpace = false
             } else if !lastSpace {
                 out.append(32)
@@ -146,7 +164,7 @@ enum Matcher {
         var bestScore = -1.0
         for e in index {
             let maxLen = max(n.count, e.norm.count)
-            if abs(n.count - e.norm.count) > maxLen / 4 { continue }
+            if maxLen == 0 || abs(n.count - e.norm.count) > maxLen / 4 { continue }
             let s = 1 - Double(lev(n, e.norm)) / Double(maxLen)
             if s > bestScore {
                 bestScore = s
@@ -158,14 +176,17 @@ enum Matcher {
     }
 
     /// Groups text into columns (one per reward card), then tries 1–3 stacked lines in each
-    /// column against every known relic reward name.
-    static func match(lines: [OCRLine], index: [IndexEntry], items: [String: RewardItem]) -> [RewardMatch] {
-        let usable = lines.filter { $0.text.count >= 3 }
+    /// column against every known relic reward name. `aspectRatio` scales column width for
+    /// ultrawide (21:9, 32:9) displays where cards occupy a narrower fraction of the window.
+    static func match(lines: [OCRLine], index: [IndexEntry], items: [String: RewardItem],
+                      aspectRatio: CGFloat = 1.6) -> [RewardMatch] {
+        let usable = lines.filter { $0.text.count >= 2 }
+        let colTol: CGFloat = aspectRatio > 2.0 ? max(0.022, 0.04 * (1.78 / aspectRatio)) : 0.04
         var clusters: [[OCRLine]] = []
         for l in usable.sorted(by: { $0.rect.midX < $1.rect.midX }) {
             if let i = clusters.lastIndex(where: { c in
                 let mean = c.reduce(CGFloat(0)) { $0 + $1.rect.midX } / CGFloat(c.count)
-                return abs(mean - l.rect.midX) < 0.04
+                return abs(mean - l.rect.midX) < colTol
             }) {
                 clusters[i].append(l)
             } else {
@@ -205,7 +226,7 @@ enum Matcher {
 }
 
 /// A relic name found on screen (relic selection screen, Void Relics menu, tooltips).
-struct RelicHit: Sendable {
+struct RelicHit: Sendable, Equatable {
     let relicID: String
     let refinement: Refinement?
     let rect: CGRect
@@ -213,8 +234,31 @@ struct RelicHit: Sendable {
 
 /// Finds relic names such as "AXI A1 RELIC [RADIANT]" in text read from the screen.
 enum RelicMatcher {
-    static let eras: [String: String] = ["LITH": "Lith", "MESO": "Meso", "NEO": "Neo", "AXI": "Axi", "REQUIEM": "Requiem"]
-    static let eraWords = ["Lith", "Meso", "Neo", "Axi", "Requiem", "Relic", "Intact", "Exceptional", "Flawless", "Radiant"]
+    static let eras: [String: String] = [
+        "LITH": "Lith", "MESO": "Meso", "NEO": "Neo", "AXI": "Axi",
+        "VANGUARD": "Vanguard", "REQUIEM": "Requiem"
+    ]
+    static let eraWords = [
+        "Lith", "Meso", "Neo", "Axi", "Vanguard", "Requiem", "Eterna",
+        "Relic", "Intact", "Exceptional", "Flawless", "Radiant"
+    ]
+    /// Words that indicate a relic screen is open in LiveScanner's fast probe (English + localized).
+    static let probeWords = [
+        "RELIC", "RELIQUE", "RELIKT", "RELIQUIA", "RELÍQUIA", "RELIKWIA",
+        "РЕЛИКВИЯ", "РЕЛІКВІЯ", "성유물", "遗物", "遺物", "レリック"
+    ]
+
+    private static let localizedRefinements: [String: Refinement] = [
+        "INTACT": .intact, "INTAKTE": .intact, "INTACTE": .intact, "INTACTA": .intact, "NIENARUSZONA": .intact,
+        "EXCEPTIONAL": .exceptional, "AUSSERGEWÖHNLICH": .exceptional, "EXCEPTIONNELLE": .exceptional, "EXCEPCIONAL": .exceptional,
+        "FLAWLESS": .flawless, "MAKellos".uppercased(): .flawless, "ÉCLATANTE": .flawless, "IMPECABLE": .flawless,
+        "RADIANT": .radiant, "STRAHLEND": .radiant, "RADIANTE": .radiant, "PROMIENNA": .radiant
+    ]
+
+    static func containsProbeKeyword(_ text: String) -> Bool {
+        let up = text.uppercased()
+        return probeWords.contains { up.contains($0) }
+    }
 
     static func tokens(_ s: String) -> [String] {
         let cleaned = String(s.uppercased().map { c -> Character in
@@ -241,6 +285,9 @@ enum RelicMatcher {
 
     static func code(from token: String, era: String) -> String? {
         if era == "Requiem" {
+            if token == "ETERNA" || Matcher.lev(Array("ETERNA".utf8), Array(token.utf8)) <= 1 {
+                return "Eterna"
+            }
             let r = String(token.map { c -> Character in
                 (c == "1" || c == "L") ? "I" : c
             })
@@ -254,6 +301,7 @@ enum RelicMatcher {
         case "1": letter = "I"
         default: break
         }
+        guard letter.isASCII && letter.isLetter else { return nil }
         let rest = String(token.dropFirst().map { c -> Character in
             switch c {
             case "I", "L", "|": return "1"
@@ -264,12 +312,15 @@ enum RelicMatcher {
             default: return c
             }
         })
-        guard rest.allSatisfy({ $0.isNumber }) else { return nil }
+        guard !rest.isEmpty, rest.allSatisfy({ $0.isNumber }) else { return nil }
         return "\(letter)\(rest)"
     }
 
     static func refinement(in toks: [String]) -> Refinement? {
-        Refinement.allCases.first { r in toks.contains(r.rawValue.uppercased()) }
+        for t in toks {
+            if let r = localizedRefinements[t] { return r }
+        }
+        return nil
     }
 
     static func match(lines: [OCRLine], relicIDs: Set<String>) -> [RelicHit] {
@@ -289,7 +340,6 @@ enum RelicMatcher {
                 }
                 if let c = code(from: toks[i + 1], era: e) { ids.append("\(e) \(c)") }
                 guard let id = ids.first(where: { relicIDs.contains($0) }) else { continue }
-                // Refinement can be on the same line or on a line just above/below it.
                 var ref = refinement(in: toks)
                 if ref == nil {
                     for n in lines where abs(n.rect.midX - l.rect.midX) < 0.06 && abs(n.rect.minY - l.rect.minY) < 0.05 {
@@ -301,5 +351,471 @@ enum RelicMatcher {
             }
         }
         return hits
+    }
+}
+
+// MARK: - Picked fissure reward detection (Phase 2)
+
+enum RewardPickMatcher {
+    /// Identifies which reward card on the fissure reward screen the player selected.
+    /// In solo runs with 1 card, that card is always awarded. In squads, Warframe displays
+    /// each player's name above the card they clicked; if `playerIGN` is known, we match it
+    /// to the nearest reward column.
+    static func detectPicked(lines: [OCRLine], matches: [RewardMatch], playerIGN: String?) -> RewardMatch? {
+        guard !matches.isEmpty else { return nil }
+        if matches.count == 1 { return matches[0] }
+
+        let ign = (playerIGN ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if ign.count >= 3 {
+            let ignNorm = Matcher.norm(ign)
+            let ignUpper = ign.uppercased()
+            var bestMatch: (RewardMatch, Double)?
+            for l in lines {
+                // Player name tags sit above the item name on the reward card.
+                guard l.rect.minY >= 0.06 && l.rect.minY <= 0.52 else { continue }
+                let up = l.text.uppercased()
+                var score = 0.0
+                if up.contains(ignUpper) {
+                    score = 1.0
+                } else {
+                    let ln = Matcher.norm(l.text)
+                    let maxLen = max(ln.count, ignNorm.count)
+                    if maxLen >= 3 {
+                        score = 1.0 - Double(Matcher.lev(ln, ignNorm)) / Double(maxLen)
+                    }
+                }
+                guard score >= 0.72 else { continue }
+                if let card = matches.min(by: { abs($0.rect.midX - l.rect.midX) < abs($1.rect.midX - l.rect.midX) }),
+                   abs(card.rect.midX - l.rect.midX) < 0.11,
+                   l.rect.minY < card.rect.minY + 0.02 {
+                    if bestMatch == nil || score > bestMatch!.1 {
+                        bestMatch = (card, score)
+                    }
+                }
+            }
+            if let found = bestMatch { return found.0 }
+        }
+        return nil
+    }
+}
+
+// MARK: - Inventory & Profile Mastery grid scanner (Phases 2 & 6)
+
+struct ScannedGridItem: Sendable, Equatable, Identifiable {
+    var id: String { "\(name)@\(Int(rect.midX * 1000))x\(Int(rect.midY * 1000))" }
+    let name: String
+    let count: Int
+    let isMastered: Bool
+    let rect: CGRect
+    let score: Double
+}
+
+enum InventoryMatcher {
+    private static let chromeWords: Set<String> = [
+        "SEARCH", "SELL", "EXIT", "NAME", "COUNT", "PRICE", "OWNED", "PRIME PARTS",
+        "INVENTORY", "ONLY SELLABLE", "COLLECTED", "RADIANT", "EQUIP", "VISIT VARZIA"
+    ]
+
+    /// Parses a count badge such as "×13", "x6", "X 4" or "12 Owned".
+    static func parseCountBadge(_ text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 10 else { return nil }
+        let chars = Array(trimmed)
+        if let first = chars.first, first == "×" || first == "x" || first == "X" || first == "✕" {
+            let digits = String(chars.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if let n = Int(digits), n >= 1, n <= 9999 { return n }
+        }
+        let upper = trimmed.uppercased()
+        if upper.hasSuffix(" OWNED") {
+            let numPart = upper.replacingOccurrences(of: " OWNED", with: "").trimmingCharacters(in: .whitespaces)
+            if let n = Int(numPart), n >= 1, n <= 9999 { return n }
+        }
+        return nil
+    }
+
+    static func isMasteryBadge(_ text: String) -> Bool {
+        let up = text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if up == "MASTERED" || up == "MAX" || up == "MAX RANK" || up == "RANK 30" || up == "RANK 40" {
+            return true
+        }
+        return false
+    }
+
+    /// Reads an in-game Inventory or Profile → Equipment grid screenshot into matched items,
+    /// stack counts (default 1 when a tile has no `×N` badge), and mastery flags.
+    static func matchGrid(lines: [OCRLine], index: [IndexEntry]) -> [ScannedGridItem] {
+        guard !lines.isEmpty, !index.isEmpty else { return [] }
+
+        var countBadges: [(count: Int, rect: CGRect)] = []
+        var masteryRects: [CGRect] = []
+        var labelLines: [OCRLine] = []
+
+        for l in lines {
+            // Skip top currency bar and bottom button bar.
+            if l.rect.minY < 0.13 || l.rect.minY > 0.93 { continue }
+            if let c = parseCountBadge(l.text) {
+                countBadges.append((c, l.rect))
+                continue
+            }
+            if isMasteryBadge(l.text) {
+                masteryRects.append(l.rect)
+                continue
+            }
+            let up = l.text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if up.count < 3 || chromeWords.contains(up) { continue }
+            if up.allSatisfy({ $0.isNumber || $0 == "," || $0 == "." || $0 == "/" }) { continue }
+            labelLines.append(l)
+        }
+
+        // Sort top-to-bottom, left-to-right, and combine 1–2 stacked lines belonging to the same tile label.
+        let sorted = labelLines.sorted {
+            abs($0.rect.minY - $1.rect.minY) > 0.025 ? $0.rect.minY < $1.rect.minY : $0.rect.midX < $1.rect.midX
+        }
+        var used = Set<Int>()
+        var found: [ScannedGridItem] = []
+
+        for i in 0..<sorted.count where !used.contains(i) {
+            let first = sorted[i]
+            // Look for an immediately stacked second line on the same tile (e.g. "Blueprint").
+            var candidates: [(text: String, rect: CGRect, indices: [Int])] = [(first.text, first.rect, [i])]
+            if let j = (0..<sorted.count).first(where: { k in
+                k != i && !used.contains(k)
+                    && abs(sorted[k].rect.midX - first.rect.midX) < 0.045
+                    && sorted[k].rect.minY >= first.rect.maxY - 0.006
+                    && sorted[k].rect.minY - first.rect.maxY < 0.038
+            }) {
+                let combinedRect = first.rect.union(sorted[j].rect)
+                candidates.insert(("\(first.text) \(sorted[j].text)", combinedRect, [i, j]), at: 0)
+            }
+
+            var bestHit: (name: String, score: Double, rect: CGRect, indices: [Int])?
+            for cand in candidates {
+                let n = Matcher.norm(cand.text)
+                guard n.count >= 5 else { continue }
+                if let m = Matcher.bestName(n, index), m.score >= 0.78 {
+                    // Prefer the multi-line match whenever its score is competitive (e.g. "... Blueprint").
+                    let adjusted = cand.indices.count > 1 ? m.score + 0.015 : m.score
+                    if bestHit == nil || adjusted > bestHit!.score {
+                        bestHit = (m.name, m.score, cand.rect, cand.indices)
+                    }
+                }
+            }
+
+            guard let hit = bestHit else { continue }
+            for idx in hit.indices { used.insert(idx) }
+
+            // Pair with the nearest count badge in the upper-left area of this tile.
+            // Verified on 3600x2338 captures: label at (x=0.43, y=0.28) has badge at (x=0.40, y=0.17).
+            var count = 1
+            if let badge = countBadges.min(by: {
+                hypot($0.rect.midX - hit.rect.midX, $0.rect.midY - hit.rect.minY)
+                    < hypot($1.rect.midX - hit.rect.midX, $1.rect.midY - hit.rect.minY)
+            }) {
+                let dx = badge.rect.midX - hit.rect.midX
+                let dy = hit.rect.minY - badge.rect.minY
+                if dx >= -0.085 && dx <= 0.055 && dy >= 0.02 && dy <= 0.17 {
+                    count = badge.count
+                }
+            }
+
+            let mastered = masteryRects.contains { mr in
+                abs(mr.midX - hit.rect.midX) < 0.065 && abs(mr.midY - hit.rect.midY) < 0.15
+            }
+
+            let dup = found.contains {
+                $0.name == hit.name && abs($0.rect.midX - hit.rect.midX) < 0.04 && abs($0.rect.midY - hit.rect.midY) < 0.05
+            }
+            if !dup {
+                found.append(ScannedGridItem(name: hit.name, count: count, isMastered: mastered,
+                                             rect: hit.rect, score: hit.score))
+            }
+        }
+        return found
+    }
+}
+
+// MARK: - Top-right Credits & Platinum counter reader (Phase 4)
+
+struct CurrencyReading: Sendable, Equatable {
+    let credits: Int
+    let platinum: Int
+}
+
+enum CurrencyMatcher {
+    /// Parses Warframe's top-right Credits and Platinum counters from menu OCR lines.
+    /// Verified against real captures: `[x 0.79 y 0.05] T 9,328,825` and `[x 0.84 y 0.04] + 791`,
+    /// while skipping Void Traces fractions (`€ 285 / 1,350`).
+    static func parse(lines: [OCRLine]) -> CurrencyReading? {
+        let topRight = lines
+            .filter { $0.rect.midX >= 0.62 && $0.rect.minY <= 0.09 && !$0.text.contains("/") }
+            .sorted { $0.rect.midX < $1.rect.midX }
+
+        var numbers: [Int] = []
+        for l in topRight {
+            // Extract digit groups separated by commas (e.g. "9,328,825" or "791").
+            let stripped = l.text.replacingOccurrences(of: ",", with: "")
+            var current = ""
+            for ch in stripped {
+                if ch.isASCII && ch.isNumber {
+                    current.append(ch)
+                } else if !current.isEmpty {
+                    if let n = Int(current) { numbers.append(n) }
+                    current = ""
+                }
+            }
+            if !current.isEmpty, let n = Int(current) { numbers.append(n) }
+        }
+        guard numbers.count >= 2 else { return nil }
+        return CurrencyReading(credits: numbers[0], platinum: numbers[1])
+    }
+}
+
+// MARK: - Trade window & confirmation reader (Phase 4)
+
+struct DetectedTrade: Sendable, Equatable {
+    let partner: String?
+    let itemsOffered: [String]
+    let platOffered: Int
+    let itemsReceived: [String]
+    let platReceived: Int
+    let isConfirmationPrompt: Bool
+}
+
+enum TradeScreenMatcher {
+    private static let anchorPhrases = [
+        "ACCEPT TRADE", "TRADE OFFER", "TRADING WITH", "WAITING FOR PLAYER", "TRADE TAX"
+    ]
+
+    static func detect(lines: [OCRLine], index: [IndexEntry]) -> DetectedTrade? {
+        let upperLines = lines.map { ($0, $0.text.uppercased()) }
+        let hasAnchor = upperLines.contains { _, up in anchorPhrases.contains(where: { up.contains($0) }) }
+        guard hasAnchor else { return nil }
+
+        let isConfirm = upperLines.contains { _, up in
+            up.contains("ACCEPT TRADE") || up.contains("ARE YOU SURE") || up.contains("CONFIRM")
+        }
+
+        var partner: String?
+        for (_, up) in upperLines {
+            if let range = up.range(of: "TRADING WITH ") {
+                let raw = String(up[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !raw.isEmpty { partner = raw; break }
+            }
+        }
+
+        // Split screen vertically or horizontally: in Warframe's trade screen, your offer sits
+        // in the top/left section and the partner's offer sits in the bottom/right section.
+        var offeredItems: [String] = []
+        var receivedItems: [String] = []
+        var offeredPlat = 0
+        var receivedPlat = 0
+
+        for (l, up) in upperLines {
+            guard l.rect.minY > 0.12 && l.rect.minY < 0.90 else { continue }
+            let isPartnerSide = l.rect.minY >= 0.50
+
+            if up.contains("PLATINUM") || up.hasSuffix(" P") {
+                let digits = up.filter { $0.isASCII && $0.isNumber }
+                if let p = Int(digits), p > 0, p <= 100_000 {
+                    if isPartnerSide { receivedPlat = max(receivedPlat, p) }
+                    else { offeredPlat = max(offeredPlat, p) }
+                    continue
+                }
+            }
+
+            let n = Matcher.norm(l.text)
+            guard n.count >= 6 else { continue }
+            if let m = Matcher.bestName(n, index), m.score >= 0.80 {
+                if isPartnerSide {
+                    if !receivedItems.contains(m.name) { receivedItems.append(m.name) }
+                } else {
+                    if !offeredItems.contains(m.name) { offeredItems.append(m.name) }
+                }
+            }
+        }
+
+        if offeredItems.isEmpty && receivedItems.isEmpty && offeredPlat == 0 && receivedPlat == 0 && !isConfirm {
+            return nil
+        }
+        return DetectedTrade(partner: partner, itemsOffered: offeredItems, platOffered: offeredPlat,
+                             itemsReceived: receivedItems, platReceived: receivedPlat,
+                             isConfirmationPrompt: isConfirm)
+    }
+}
+
+// MARK: - Riven card & reroll comparison reader (Phase 5)
+
+struct ParsedRivenStat: Sendable, Equatable {
+    let value: Double
+    let rawText: String
+    let attributeSlug: String?
+    let isNegative: Bool
+}
+
+struct ParsedRivenCard: Sendable, Equatable {
+    let weaponName: String
+    let weaponSlug: String
+    let rivenName: String?
+    let stats: [ParsedRivenStat]
+    let masteryRank: Int?
+    let rerolls: Int?
+}
+
+struct RivenScanResult: Sendable, Equatable {
+    let primary: ParsedRivenCard
+    /// Non-nil when Warframe's Riven Reroll screen shows old (primary/left) vs new (secondary/right).
+    let rerollCandidate: ParsedRivenCard?
+}
+
+struct RivenWeaponRef: Sendable, Equatable {
+    let name: String
+    let slug: String
+    let disposition: Double
+    let rivenType: String
+}
+
+struct RivenAttrRef: Sendable, Equatable {
+    let name: String
+    let slug: String
+    let prefix: String
+    let suffix: String
+    let positiveIsNegative: Bool
+}
+
+enum RivenMatcher {
+    /// Parses a single Riven card or a side-by-side Riven Reroll comparison screen.
+    static func parse(lines: [OCRLine], weapons: [RivenWeaponRef], attributes: [RivenAttrRef]) -> RivenScanResult? {
+        guard !lines.isEmpty, !weapons.isEmpty else { return nil }
+        let fullText = lines.map(\.text).joined(separator: " ").uppercased()
+
+        // Find the weapon name (prefer longest match so "Braton Vandal" or "Torid" matches accurately).
+        let sortedWeapons = weapons.sorted { $0.name.count > $1.name.count }
+        guard let weapon = sortedWeapons.first(where: { fullText.contains($0.name.uppercased()) }) else {
+            return nil
+        }
+
+        // Extract stat lines across the screen. If there are stat clusters on both left (< 0.50)
+        // and right (>= 0.50), it's a side-by-side Riven Reroll comparison screen.
+        let statCandidates = lines.compactMap { l -> (OCRLine, ParsedRivenStat)? in
+            guard let st = parseStatLine(l.text, attributes: attributes) else { return nil }
+            return (l, st)
+        }
+        guard statCandidates.count >= 2 else { return nil }
+
+        let leftStats = statCandidates.filter { $0.0.rect.midX < 0.50 }.sorted { $0.0.rect.minY < $1.0.rect.minY }.map(\.1)
+        let rightStats = statCandidates.filter { $0.0.rect.midX >= 0.50 }.sorted { $0.0.rect.minY < $1.0.rect.minY }.map(\.1)
+
+        let mr = parseMastery(lines: lines)
+        let rolls = parseRerolls(lines: lines)
+        let title = parseRivenTitle(lines: lines, weaponName: weapon.name)
+
+        if leftStats.count >= 2 && rightStats.count >= 2 {
+            let oldCard = ParsedRivenCard(weaponName: weapon.name, weaponSlug: weapon.slug, rivenName: title,
+                                          stats: Array(leftStats.prefix(4)), masteryRank: mr, rerolls: rolls)
+            let newCard = ParsedRivenCard(weaponName: weapon.name, weaponSlug: weapon.slug, rivenName: title,
+                                          stats: Array(rightStats.prefix(4)), masteryRank: mr, rerolls: rolls.map { $0 + 1 })
+            return RivenScanResult(primary: oldCard, rerollCandidate: newCard)
+        }
+
+        let orderedStats = statCandidates.sorted { $0.0.rect.minY < $1.0.rect.minY }.map(\.1)
+        let card = ParsedRivenCard(weaponName: weapon.name, weaponSlug: weapon.slug, rivenName: title,
+                                   stats: Array(orderedStats.prefix(4)), masteryRank: mr, rerolls: rolls)
+        return RivenScanResult(primary: card, rerollCandidate: nil)
+    }
+
+    static func parseStatLine(_ text: String, attributes: [RivenAttrRef]) -> ParsedRivenStat? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count >= 5 else { return nil }
+
+        // Match "+142.5% Critical Chance", "-32.1% Zoom", or "x1.15 Damage to Grineer".
+        var sign = 1.0
+        var idx = t.startIndex
+        if t[idx] == "+" {
+            idx = t.index(after: idx)
+        } else if t[idx] == "-" || t[idx] == "−" {
+            sign = -1.0
+            idx = t.index(after: idx)
+        } else if (t[idx] == "x" || t[idx] == "X"), t.count > 2 {
+            idx = t.index(after: idx)
+            var numStr = ""
+            var cur = idx
+            while cur < t.endIndex && (t[cur].isNumber || t[cur] == ".") {
+                numStr.append(t[cur])
+                cur = t.index(after: cur)
+            }
+            if let mult = Double(numStr), mult > 0, mult < 5 {
+                let pctVal = (mult - 1.0) * 100.0
+                let label = String(t[cur...]).trimmingCharacters(in: .whitespaces)
+                guard label.count >= 4 else { return nil }
+                let attr = matchAttribute(label, attributes: attributes)
+                let isNeg = attr?.positiveIsNegative == true ? pctVal > 0 : pctVal < 0
+                return ParsedRivenStat(value: pctVal, rawText: t, attributeSlug: attr?.slug, isNegative: isNeg)
+            }
+            return nil
+        } else {
+            return nil
+        }
+
+        var numStr = ""
+        while idx < t.endIndex && (t[idx].isNumber || t[idx] == ".") {
+            numStr.append(t[idx])
+            idx = t.index(after: idx)
+        }
+        guard let rawVal = Double(numStr), rawVal > 0, rawVal < 1000 else { return nil }
+        if idx < t.endIndex && t[idx] == "%" { idx = t.index(after: idx) }
+        let label = String(t[idx...]).trimmingCharacters(in: .whitespaces)
+        guard label.count >= 3 else { return nil }
+
+        let signedVal = sign * rawVal
+        let attr = matchAttribute(label, attributes: attributes)
+        let isNeg = attr?.positiveIsNegative == true ? signedVal > 0 : signedVal < 0
+        return ParsedRivenStat(value: signedVal, rawText: t, attributeSlug: attr?.slug, isNegative: isNeg)
+    }
+
+    static func matchAttribute(_ label: String, attributes: [RivenAttrRef]) -> RivenAttrRef? {
+        let target = Matcher.norm(label)
+        guard target.count >= 3 else { return nil }
+        var best: (RivenAttrRef, Double)?
+        for a in attributes {
+            let an = Matcher.norm(a.name)
+            let maxLen = max(target.count, an.count)
+            guard maxLen > 0 else { continue }
+            let s = 1.0 - Double(Matcher.lev(target, an)) / Double(maxLen)
+            if s >= 0.65, best == nil || s > best!.1 {
+                best = (a, s)
+            }
+        }
+        return best?.0
+    }
+
+    private static func parseMastery(lines: [OCRLine]) -> Int? {
+        for l in lines {
+            let up = l.text.uppercased()
+            if up.contains("MR") || up.contains("MASTERY") {
+                let digits = up.filter { $0.isASCII && $0.isNumber }
+                if let n = Int(digits), (8...18).contains(n) { return n }
+            }
+        }
+        return nil
+    }
+
+    private static func parseRerolls(lines: [OCRLine]) -> Int? {
+        for l in lines {
+            let t = l.text.trimmingCharacters(in: .whitespaces)
+            if t.contains("↻") {
+                let digits = t.filter { $0.isASCII && $0.isNumber }
+                if let n = Int(digits), n >= 0, n <= 9999 { return n }
+            }
+        }
+        return nil
+    }
+
+    private static func parseRivenTitle(lines: [OCRLine], weaponName: String) -> String? {
+        let wUp = weaponName.uppercased()
+        for l in lines where l.text.uppercased().contains(wUp) {
+            let cleaned = l.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.count > weaponName.count + 2 { return cleaned }
+        }
+        return nil
     }
 }
