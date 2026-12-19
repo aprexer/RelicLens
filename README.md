@@ -106,14 +106,14 @@ Digital Extremes' third-party software policy still says to use any third-party 
 ## Install
 
 ### Download the app (easiest)
-1. Go to the [latest release](../../releases/latest) and download **`RelicLens.zip`**.
-2. Unzip it and drag **RelicLens** into your **Applications** folder.
+1. Go to the [latest release](../../releases/latest) and download **`RelicLens.dmg`**.
+2. Open it and drag **RelicLens** onto the **Applications** shortcut, then eject the disk image.
 3. Open it. The first time, macOS says it can't check the app for malware, because RelicLens isn't notarized by Apple (that needs a paid developer account). To open it anyway:
    1. Click **Done**.
    2. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to the RelicLens message.
    3. Confirm with your password or Touch ID.
 
-   You only do this once. It works on Apple Silicon and Intel Macs.
+   You only do this once. It works on Apple Silicon and Intel Macs. After that, updates install from inside RelicLens, so you never download it again.
 
 ### Build it yourself
 If you'd rather build from the source code, it takes about 30 seconds:
@@ -131,7 +131,7 @@ The script compiles the app with Apple's Swift compiler, creates `RelicLens.app`
 ### Updates
 RelicLens checks GitHub for new releases when it starts and every 6 hours. When one is out, an **Update to vX.Y** button appears in the panel and the ◆ menu. Click it and RelicLens downloads the new version, installs it and restarts:
 
-- **Downloaded app:** it downloads the new `RelicLens.zip`, checks it's a genuine, correctly signed RelicLens of the right version, and swaps it in for the old app. Keep RelicLens in your Applications folder for this to work.
+- **Downloaded app:** it downloads the new `RelicLens.zip` (the same app as the DMG, in the format the updater uses), checks it's a genuine, correctly signed RelicLens of the right version, and swaps it in for the old app. Keep RelicLens in your Applications folder for this to work.
 - **Built yourself with `git clone`:** it moves your copy to the new release with git, then rebuilds.
 - **Built yourself from a source ZIP:** it downloads the release's source code, replaces the old source files, then rebuilds.
 

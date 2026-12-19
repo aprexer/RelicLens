@@ -1,9 +1,12 @@
 #!/bin/bash
 # Packages RelicLens as a ready-to-run app for a GitHub Release.
 #
-#   ./package.command              builds dist/RelicLens.app and dist/RelicLens.zip
-#   ./package.command --upload     also attaches RelicLens.zip to the GitHub Release
+#   ./package.command              builds dist/RelicLens.app, dist/RelicLens.dmg and dist/RelicLens.zip
+#   ./package.command --upload     also attaches the DMG and zip to the GitHub Release
 #                                  whose tag matches Info.plist (needs the gh CLI)
+#
+# RelicLens.dmg is for first-time downloads (drag RelicLens to Applications).
+# RelicLens.zip is what the built-in updater downloads. Every release needs both.
 #
 # The app is universal (Apple Silicon + Intel). Signing:
 #  - With a "Developer ID Application" certificate in the keychain, it signs with the
@@ -24,6 +27,7 @@ TAG="v$VERSION"
 DIST="dist"
 APP="$DIST/$APP_NAME.app"
 ZIP="$DIST/$APP_NAME.zip"
+DMG="$DIST/$APP_NAME.dmg"
 
 echo "== Packaging $APP_NAME $VERSION"
 rm -rf "$DIST"
@@ -64,11 +68,28 @@ if [ -n "$IDENTITY" ] && [ -n "$NOTARY_PROFILE" ]; then
   ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 fi
 
+echo "== Making the disk image"
+STAGE="$DIST/dmg"
+mkdir -p "$STAGE"
+ditto "$APP" "$STAGE/$APP_NAME.app"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -quiet -volname "$APP_NAME $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
+rm -rf "$STAGE"
+if [ -n "$IDENTITY" ]; then
+  codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+  if [ -n "$NOTARY_PROFILE" ]; then
+    echo "== Notarizing the disk image"
+    xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG"
+  fi
+fi
+hdiutil verify -quiet "$DMG"
+
 lipo -info "$APP/Contents/MacOS/$APP_NAME"
-echo "== Built $ZIP ($(du -h "$ZIP" | cut -f1 | tr -d ' '))"
+echo "== Built $DMG ($(du -h "$DMG" | cut -f1 | tr -d ' ')) and $ZIP ($(du -h "$ZIP" | cut -f1 | tr -d ' '))"
 
 if [ "$1" = "--upload" ]; then
   echo "== Uploading to the GitHub Release $TAG"
-  gh release upload "$TAG" "$ZIP" --clobber
+  gh release upload "$TAG" "$DMG" "$ZIP" --clobber
   echo "== Uploaded"
 fi

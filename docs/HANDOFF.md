@@ -30,6 +30,7 @@ This picks up from a long chat session that built RelicLens from scratch. Everyt
 - Debug files for the downloaded app go to `~/Library/Application Support/RelicLens/debug` (not next to the app in /Applications).
 - Tested in scratch folders with a local web server standing in for GitHub: install method detection, translocation refusal, version mismatch, tampered signature, different-signer refusal, successful swap with valid signature and no leftovers. **Not tested yet:** the relaunch after an app update, Gatekeeper's first-open flow on another Mac, and whether Screen Recording permission survives an ad-hoc app update (it should, given the bundle-ID requirement).
 - Release steps now end with `./package.command --upload`.
+- v1.3 also has `RelicLens.dmg` (908 KB, opens to RelicLens + an Applications shortcut), made from the same app as the zip and attached after release. README and release notes point first-time users at the DMG; the zip stays for the updater. `package.command` builds both from now on.
 
 ## Updater (released in v1.2)
 
