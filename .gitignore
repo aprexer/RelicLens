@@ -1,0 +1,5 @@
+build/
+RelicLens.app/
+build.log
+debug/
+.DS_Store
