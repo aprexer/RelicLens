@@ -4,7 +4,7 @@
 
 It's built for people playing the Windows version of Warframe on a Mac through CrossOver. Overwolf (and with it AlecaFrame) doesn't run on macOS, and WFInfo is Windows-only, so Mac players have had nothing like them. RelicLens fills that gap with a native Mac app.
 
-> **Status: early release (v1.2).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
+> **Status: early release (v1.3).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
 
 ---
 
@@ -97,7 +97,7 @@ Digital Extremes' third-party software policy still says to use any third-party 
 ## Requirements
 
 - **macOS 14 Sonoma or later** (Apple Silicon or Intel)
-- **Xcode** or the Xcode Command Line Tools, to build it (`xcode-select --install`)
+- Only if you build it yourself: **Xcode** or the Xcode Command Line Tools (`xcode-select --install`)
 - **Warframe running through CrossOver**. The log file is found automatically in any CrossOver bottle.
 - An internet connection, for price data
 
@@ -105,7 +105,18 @@ Digital Extremes' third-party software policy still says to use any third-party 
 
 ## Install
 
-There's no signed download yet, so you build it yourself. It takes about 30 seconds.
+### Download the app (easiest)
+1. Go to the [latest release](../../releases/latest) and download **`RelicLens.zip`**.
+2. Unzip it and drag **RelicLens** into your **Applications** folder.
+3. Open it. The first time, macOS says it can't check the app for malware, because RelicLens isn't notarized by Apple (that needs a paid developer account). To open it anyway:
+   1. Click **Done**.
+   2. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to the RelicLens message.
+   3. Confirm with your password or Touch ID.
+
+   You only do this once. It works on Apple Silicon and Intel Macs.
+
+### Build it yourself
+If you'd rather build from the source code, it takes about 30 seconds:
 
 ```bash
 git clone https://github.com/Aprexer/RelicLens.git
@@ -113,23 +124,22 @@ cd RelicLens
 ./build.command
 ```
 
-Or download the ZIP from GitHub, unzip it, and double-click **`build.command`** in Finder.
+Or download the source ZIP from GitHub, unzip it, and double-click **`build.command`** in Finder.
 
-The script compiles the app with Apple's Swift compiler, creates `RelicLens.app` in the same folder, signs it locally and opens it. Run it again any time to rebuild.
+The script compiles the app with Apple's Swift compiler, creates `RelicLens.app` in the same folder, signs it locally and opens it. Run it again any time to rebuild. An app you build yourself opens without the warning above.
 
 ### Updates
-RelicLens checks GitHub for new releases when it starts and every 6 hours. When one is out, an **Update to vX.Y** button appears in the panel and the ◆ menu. Click it and RelicLens:
+RelicLens checks GitHub for new releases when it starts and every 6 hours. When one is out, an **Update to vX.Y** button appears in the panel and the ◆ menu. Click it and RelicLens downloads the new version, installs it and restarts:
 
-1. gets the new version from GitHub:
-   - if you installed with `git clone`, it moves your copy to the new release with git
-   - if you installed from a ZIP, it downloads the release's source code and replaces the old source files
-2. rebuilds itself with `build.command` and restarts.
+- **Downloaded app:** it downloads the new `RelicLens.zip`, checks it's a genuine, correctly signed RelicLens of the right version, and swaps it in for the old app. Keep RelicLens in your Applications folder for this to work.
+- **Built yourself with `git clone`:** it moves your copy to the new release with git, then rebuilds.
+- **Built yourself from a source ZIP:** it downloads the release's source code, replaces the old source files, then rebuilds.
 
-Your settings, debug files and price cache are kept. If the build fails, your current version stays in place and the reason is in `build.log`.
+Your settings, debug files and price cache are kept. If a rebuild fails, your current version stays in place and the reason is in `build.log`.
 
 It won't touch a git copy that has changes you haven't committed, is on a branch other than `main`, or is a fork. Update those with git yourself. You can turn off automatic checks in **About → Updates**.
 
-Versions 1.0 and 1.1 don't have the updater, so update those once by hand: run `git pull` in the RelicLens folder (or download the ZIP again), then `./build.command`.
+Versions 1.0 and 1.1 don't have the updater, so update those once by hand: run `git pull` in the RelicLens folder (or download the source ZIP again), then `./build.command`. Or switch to the downloaded app.
 
 ### First launch: allow screen recording
 macOS will ask for permission to record the screen. RelicLens needs this to read the reward names.
@@ -137,6 +147,8 @@ macOS will ask for permission to record the screen. RelicLens needs this to read
 1. Open **System Settings → Privacy & Security → Screen & System Audio Recording**.
 2. Turn on **RelicLens**.
 3. Quit RelicLens from the ◆ menu and open it again.
+
+If you switch between a downloaded copy and one you built, macOS may ask again. If it still won't capture, remove RelicLens from that list with **–**, add it back with **+**, and reopen it.
 
 ---
 
@@ -179,7 +191,7 @@ By default it checks every 2 seconds. If your Mac is struggling, set a longer in
 | Update | Checks GitHub Releases, pulls the new source and rebuilds | `Updater.swift` |
 | Data | Loads, caches and refreshes prices and relic tables | `DataStore.swift` |
 
-Price data is cached in `~/Library/Application Support/RelicLens/`. The last screenshot and the text read from it are saved to a `debug` folder next to the app, for troubleshooting.
+Price data is cached in `~/Library/Application Support/RelicLens/`. The last screenshot and the text read from it are saved for troubleshooting: in `~/Library/Application Support/RelicLens/debug` for the downloaded app, or in a `debug` folder next to the app if you built it yourself. **Last scan → Show debug files** opens the right one.
 
 ---
 

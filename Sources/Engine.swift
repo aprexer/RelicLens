@@ -383,8 +383,13 @@ final class Engine: ObservableObject {
 
 /// Keeps a copy of the last screenshot and what was read from it, for troubleshooting.
 enum Debug {
+    /// Next to the app when it runs from its source folder; otherwise (a downloaded app in
+    /// Applications) in ~/Library/Application Support/RelicLens/debug.
     static var folder: URL {
-        Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("debug")
+        let dir = Bundle.main.bundleURL.deletingLastPathComponent()
+        if UpdateInstaller.isSourceFolder(dir) { return dir.appendingPathComponent("debug") }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/RelicLens/debug")
     }
 
     static func save(image: CGImage, text: String) {

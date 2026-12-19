@@ -9,6 +9,7 @@ This picks up from a long chat session that built RelicLens from scratch. Everyt
 | v1.0 (reward-screen prices) | Built, tested in a real fissure, **pushed to GitHub** |
 | v1.1 (live relic labels, pick advisor, odds card, control panel) | Built and running on Ben's Mac, relic labels confirmed working in-game. **Pushed to GitHub and tagged `v1.1`** (19 Dec 2026). No GitHub Release created yet. |
 | v1.2 (updater) | **Released** 19 Dec 2026: tag `v1.2` + GitHub Release (the first Release; updater checks Releases only). |
+| v1.3 (downloadable app) | **Released** 19 Dec 2026: tag `v1.3` + GitHub Release with `RelicLens.zip` (universal, ad-hoc signed). First version that downloaded-app users have; its updater is the first real end-to-end update test when v1.4 ships. |
 | README for v1.1 | Updated (still marked "early release") |
 | Git | This folder is connected to `Aprexer/RelicLens` (`main`). Repo-local identity: `Aprexer <Aprexer@users.noreply.github.com>`, same as v1.0. |
 | Roadmap | Written: `docs/ROADMAP.md` (also as a Claude doc: https://claude.ai/artifact/Bm5z9BDeLkZsoEFyWY8tK7) |
@@ -21,6 +22,14 @@ This picks up from a long chat session that built RelicLens from scratch. Everyt
 3. ~~Commit and push v1.1, tag `v1.1`.~~ Done 19 Dec 2026, published before Ben re-tested the S18 fix in-game (his call).
 4. ~~Release v1.2 with the updater.~~ Done 19 Dec 2026.
 5. **Start Phase 1 or Phase 2** from the roadmap (Ben's priority is relic value and trading; Phase 2 inventory is the safe route to his full inventory).
+
+## Downloadable app (released in v1.3)
+
+- `package.command` builds a universal `dist/RelicLens.app` (arm64 + x86_64, ~800 KB zipped), signs it ad-hoc with a bundle-ID designated requirement, and zips it. `--upload` attaches `RelicLens.zip` to the GitHub Release matching `Info.plist`. Notarization path is ready but unused: Ben has only an Apple Development certificate (no Developer ID / paid program), so users must click **Open Anyway** once. The dev certificate isn't used for public builds because its name contains Ben's email.
+- Updater handles downloaded apps: downloads the release asset `RelicLens.zip`, checks bundle ID, version (= tag), `codesign --verify --strict`, and same Team ID when the installed copy has one; stages next to the app and swaps with `replaceItemAt`; relaunches via a tiny shell waiter after quitting. Refuses App Translocation paths (asks to move to Applications) and unwritable folders.
+- Debug files for the downloaded app go to `~/Library/Application Support/RelicLens/debug` (not next to the app in /Applications).
+- Tested in scratch folders with a local web server standing in for GitHub: install method detection, translocation refusal, version mismatch, tampered signature, different-signer refusal, successful swap with valid signature and no leftovers. **Not tested yet:** the relaunch after an app update, Gatekeeper's first-open flow on another Mac, and whether Screen Recording permission survives an ad-hoc app update (it should, given the bundle-ID requirement).
+- Release steps now end with `./package.command --upload`.
 
 ## Updater (released in v1.2)
 

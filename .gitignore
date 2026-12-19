@@ -6,3 +6,4 @@ debug/
 .build.lock
 setup-claude-code.command
 claude-code-setup.log
+dist/

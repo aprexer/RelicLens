@@ -20,7 +20,8 @@ These are the reason the app is safe to use. Never break them, even if asked to 
 - Signing: the script uses the first "Apple Development" or "Developer ID" identity in the keychain if one exists (keeps the Screen Recording permission across rebuilds). Otherwise it signs ad-hoc with a designated requirement tied to the bundle ID `com.ben.reliclens`.
 - **Screen Recording permission:** if the signing identity changes, macOS blocks capture ("TCC denied"). Fix: System Settings → Privacy & Security → Screen & System Audio Recording → remove RelicLens with "–", add it back with "+", relaunch. Last resort: `tccutil reset ScreenCapture com.ben.reliclens`.
 - Don't rebuild needlessly while the user is testing; each signing change can mean re-granting permission.
-- Debug output of the last scan: `debug/last_scan.png` and `debug/last_scan.txt` next to the app.
+- Debug output of the last scan: `debug/last_scan.png` and `debug/last_scan.txt` next to the app (source builds), or `~/Library/Application Support/RelicLens/debug/` for the downloaded app.
+- **Downloadable app:** `package.command` builds a universal (arm64 + x86_64) `dist/RelicLens.app` and `dist/RelicLens.zip`; `--upload` attaches the zip to the GitHub Release matching `Info.plist`. Signs ad-hoc (keeps Ben's certificate name/email out of public builds) unless a "Developer ID Application" certificate exists; with one plus `NOTARY_PROFILE`, it also notarizes. Ben has no Developer ID today, so users click Open Anyway once.
 
 ## Architecture (Sources/)
 
@@ -34,7 +35,7 @@ These are the reason the app is safe to use. Never break them, even if asked to 
 | `DataStore.swift` | Loads/caches WFInfo price + relic feeds, relic EV maths, radshare EV, pick-advisor ranking (`layout`), price search. |
 | `Overlay.swift` | Click-through overlay panel: reward cards, relic badges, relic detail (odds) card, messages. Level is above the CrossOver fullscreen shielding window. |
 | `Views.swift` | Menu content, Relics/Prices/Last scan/Settings views. |
-| `Updater.swift` | Checks GitHub Releases of `Aprexer/RelicLens`; on the user's click, fast-forwards a clean git checkout to the release tag (or downloads the source tarball for ZIP installs), then runs `build.command`, which restarts the app. |
+| `Updater.swift` | Checks GitHub Releases of `Aprexer/RelicLens`. On the user's click: downloaded app → downloads the release's `RelicLens.zip`, verifies bundle ID, version, signature (and team, if signed by one), swaps the app and relaunches; source folder → fast-forwards a clean git checkout to the tag (or downloads the source tarball), then runs `build.command`. |
 
 ## Key facts the code relies on
 
@@ -52,5 +53,5 @@ These are the reason the app is safe to use. Never break them, even if asked to 
 
 - Commit as `Aprexer`. Keep secrets, tokens, personal emails and debug screenshots out of git (see `.gitignore`).
 - When adding a feature, update `README.md` and `docs/HANDOFF.md`.
-- **Releasing:** bump `CFBundleShortVersionString` (and `CFBundleVersion`) in `Info.plist`, commit, tag `vX.Y` with the same number, push, then publish a GitHub Release from that tag. The updater only offers published, non-draft, non-pre-release Releases, and refuses one whose `Info.plist` version doesn't match its tag. A pushed tag alone ships nothing to users.
+- **Releasing:** bump `CFBundleShortVersionString` (and `CFBundleVersion`) in `Info.plist`, commit, tag `vX.Y` with the same number, push, then publish a GitHub Release from that tag and run `./package.command --upload` to attach `RelicLens.zip` (downloaded-app users can only update to Releases that have it). The updater only offers published, non-draft, non-pre-release Releases, and refuses one whose `Info.plist` version doesn't match its tag. A pushed tag alone ships nothing to users.
 - Test anything that touches the game on Ben's Mac before pushing a release. The Code tab can't see the game screen; ask Ben to test and read `debug/last_scan.*` for results.

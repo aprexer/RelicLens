@@ -6,8 +6,11 @@ import AppKit
 // Checking: asks GitHub for the latest published release of Aprexer/RelicLens (drafts and
 // pre-releases are ignored) and compares its tag with this app's version.
 //
-// Installing (only when the user clicks Update): RelicLens is built from source, so an update
-// is new source plus a rebuild.
+// Installing (only when the user clicks Update):
+//  - Downloaded app (no source folder next to it): downloads RelicLens.zip from the release,
+//    checks its bundle ID, version and code signature, swaps it in place of the running app
+//    and relaunches it.
+// A copy built from source gets new source plus a rebuild:
 //  - git checkout (the README's install): fast-forwards `main` to the release tag. Refuses if
 //    the folder has local changes, is on another branch, or points at another repository.
 //  - ZIP download (no .git): downloads the release's source archive from GitHub and replaces
@@ -22,6 +25,8 @@ struct ReleaseInfo: Equatable, Sendable {
     let title: String
     let notes: String
     let page: URL
+    /// The ready-to-run app attached to the release (RelicLens.zip), if there is one.
+    let appDownload: URL?
 }
 
 struct UpdateError: LocalizedError {
@@ -85,14 +90,23 @@ enum UpdateClient {
             page = u
         }
         let name = (o["name"] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        var download: URL?
+        for a in (o["assets"] as? [[String: Any]]) ?? [] where a["name"] as? String == "RelicLens.zip" {
+            if let s = a["browser_download_url"] as? String,
+               s.lowercased().hasPrefix("https://github.com/\(repo.lowercased())/releases/download/"),
+               let u = URL(string: s) {
+                download = u
+            }
+        }
         return ReleaseInfo(tag: tag, version: version, title: name ?? "RelicLens \(tag)",
-                           notes: (o["body"] as? String) ?? "", page: page)
+                           notes: (o["body"] as? String) ?? "", page: page, appDownload: download)
     }
 }
 
 enum InstallMethod: Equatable {
-    case git
-    case download
+    case git        // source folder that is a git checkout
+    case download   // source folder from a ZIP of the source
+    case app        // a downloaded, ready-to-run app
 }
 
 enum UpdateInstaller {
@@ -100,13 +114,25 @@ enum UpdateInstaller {
     static let keep: Set<String> = [".git", "RelicLens.app", "build", "debug", "build.log", ".build.lock", ".DS_Store"]
     static let bundleID = "com.ben.reliclens"
 
-    /// How this folder can be updated, or an error explaining why it can't update itself.
-    static func method(for dir: URL, repo: String) async throws -> InstallMethod {
+    /// True when the app sits in the folder it was built in (build.command and Sources/ next to it).
+    static func isSourceFolder(_ dir: URL) -> Bool {
         let fm = FileManager.default
         var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: dir.appendingPathComponent("build.command").path),
-              fm.fileExists(atPath: dir.appendingPathComponent("Sources").path, isDirectory: &isDir), isDir.boolValue else {
-            throw UpdateError("RelicLens isn't running from its source folder, so it can't rebuild itself. Download the new version from GitHub instead.")
+        return fm.fileExists(atPath: dir.appendingPathComponent("build.command").path)
+            && fm.fileExists(atPath: dir.appendingPathComponent("Sources").path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    /// How the app at `appURL` can be updated, or an error explaining why it can't update itself.
+    static func method(for dir: URL, repo: String, appURL: URL? = nil) async throws -> InstallMethod {
+        let fm = FileManager.default
+        guard isSourceFolder(dir) else {
+            if let appURL, appURL.path.contains("/AppTranslocation/") {
+                throw UpdateError("macOS is running RelicLens from a temporary copy. Drag RelicLens into your Applications folder, open it from there, then update.")
+            }
+            guard fm.isWritableFile(atPath: dir.path) else {
+                throw UpdateError("RelicLens can't write to \(dir.path). Move it to your Applications folder, or download the new version from GitHub.")
+            }
+            return .app
         }
         let tools = await run("/usr/bin/xcrun", ["--find", "swiftc"])
         guard tools.status == 0 else {
@@ -189,6 +215,77 @@ enum UpdateInstaller {
             if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
             try fm.copyItem(at: item, to: dest)
         }
+    }
+
+    /// Downloads RelicLens.zip, checks it, and puts it in place of the app at `appURL`.
+    static func appUpdate(appURL: URL, download: URL, tag: String, expectedVersion: String,
+                          workDir: URL, appVersion: String) async throws {
+        let fm = FileManager.default
+        let work = workDir.appendingPathComponent("update-\(tag)")
+        try? fm.removeItem(at: work)
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: work) }
+
+        var req = URLRequest(url: download)
+        req.setValue("RelicLens/\(appVersion)", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 120
+        let (tmp, resp) = try await URLSession.shared.download(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+            throw UpdateError("GitHub didn't send the update (error \((resp as? HTTPURLResponse)?.statusCode ?? 0)).")
+        }
+        let zip = work.appendingPathComponent("RelicLens.zip")
+        try fm.moveItem(at: tmp, to: zip)
+        let out = work.appendingPathComponent("unzipped")
+        let unzip = await run("/usr/bin/ditto", ["-x", "-k", zip.path, out.path])
+        guard unzip.status == 0 else { throw UpdateError("The update couldn't be unzipped: \(lastLine(unzip.output))") }
+
+        let newApp = out.appendingPathComponent("RelicLens.app")
+        guard fm.fileExists(atPath: newApp.appendingPathComponent("Contents/MacOS/RelicLens").path) else {
+            throw UpdateError("The download doesn't contain RelicLens.app.")
+        }
+        try checkInfoPlist(Data(contentsOf: newApp.appendingPathComponent("Contents/Info.plist")),
+                           expectedVersion: expectedVersion, tag: tag)
+        let verify = await run("/usr/bin/codesign", ["--verify", "--strict", newApp.path])
+        guard verify.status == 0 else {
+            throw UpdateError("The downloaded app's signature is broken, so it wasn't installed.")
+        }
+        // If this copy is signed by a developer team, the update must be signed by the same team.
+        if let team = await teamID(appURL), await teamID(newApp) != team {
+            throw UpdateError("The downloaded app is signed by a different developer, so it wasn't installed.")
+        }
+
+        // Stage next to the current app (same volume), then swap.
+        let staged = appURL.deletingLastPathComponent().appendingPathComponent(".RelicLens-update.app")
+        try? fm.removeItem(at: staged)
+        try fm.moveItem(at: newApp, to: staged)
+        do {
+            _ = try fm.replaceItemAt(appURL, withItemAt: staged)
+        } catch {
+            try? fm.removeItem(at: staged)
+            throw UpdateError("The new version couldn't replace the old one: \(error.localizedDescription)")
+        }
+    }
+
+    /// The Team ID an app is signed with, or nil for ad-hoc/unsigned apps.
+    static func teamID(_ app: URL) async -> String? {
+        let r = await run("/usr/bin/codesign", ["-dv", app.path])
+        for line in r.output.split(separator: "\n") where line.hasPrefix("TeamIdentifier=") {
+            let v = String(line.dropFirst("TeamIdentifier=".count))
+            return v == "not set" ? nil : v
+        }
+        return nil
+    }
+
+    /// Waits for this process to quit, then opens the app again.
+    static func relaunch(_ appURL: URL) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.3; done; /usr/bin/open \"$2\"",
+                       "sh", String(ProcessInfo.processInfo.processIdentifier), appURL.path]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
     }
 
     /// Makes sure the release really is the version its tag says, so a mislabelled release
@@ -331,14 +428,29 @@ final class Updater: ObservableObject {
             .appendingPathComponent("Library/Application Support/RelicLens")
         Task { @MainActor in
             do {
-                let method = try await UpdateInstaller.method(for: dir, repo: Self.repo)
+                let appURL = Bundle.main.bundleURL
+                let method = try await UpdateInstaller.method(for: dir, repo: Self.repo, appURL: appURL)
                 phase = .working("Downloading \(r.tag) from GitHub…")
+                if method == .app {
+                    guard let download = r.appDownload else {
+                        throw UpdateError("\(r.tag) doesn't have a ready-made app download. Get it from the release page on GitHub.")
+                    }
+                    try await UpdateInstaller.appUpdate(appURL: appURL, download: download, tag: r.tag,
+                                                        expectedVersion: r.version, workDir: work, appVersion: currentVersion)
+                    phase = .working("Restarting…")
+                    UpdateInstaller.relaunch(appURL)
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    NSApp.terminate(nil)
+                    return
+                }
                 switch method {
                 case .git:
                     try await UpdateInstaller.gitUpdate(dir, tag: r.tag, expectedVersion: r.version)
                 case .download:
                     try await UpdateInstaller.downloadUpdate(dir, tag: r.tag, expectedVersion: r.version, repo: Self.repo,
                                                              workDir: work, appVersion: currentVersion)
+                case .app:
+                    break
                 }
                 phase = .working("Building \(r.tag). RelicLens restarts by itself when it's done, in about a minute.")
                 let status = await UpdateInstaller.build(dir)

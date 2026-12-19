@@ -258,7 +258,7 @@ struct UpdatesBox: View {
             let t = updater.lastChecked.map { DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short) } ?? ""
             return "You're up to date (checked \(t))."
         case .available:
-            return "Update downloads the new version from GitHub, rebuilds RelicLens on this Mac and restarts it. Your settings are kept."
+            return "Update downloads the new version from GitHub, installs it and restarts RelicLens. Your settings are kept."
         case .working(let s), .failed(let s): return s
         }
     }
