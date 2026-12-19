@@ -15,7 +15,8 @@ final class ControlPanel {
     static let shared = ControlPanel()
     private var panel: KeyPanel?
 
-    var isVisible: Bool { panel?.isVisible ?? false }
+    /// On screen and not minimized to the Dock.
+    var isVisible: Bool { (panel?.isVisible ?? false) && !(panel?.isMiniaturized ?? false) }
 
     func toggle() {
         if isVisible { hide() } else { show() }
@@ -28,7 +29,7 @@ final class ControlPanel {
     func show() {
         if panel == nil {
             let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 960, height: 620),
-                             styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel],
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .nonactivatingPanel],
                              backing: .buffered, defer: false)
             p.title = "RelicLens"
             p.titlebarAppearsTransparent = true
@@ -49,6 +50,7 @@ final class ControlPanel {
             p.center()
             panel = p
         }
+        if panel?.isMiniaturized == true { panel?.deminiaturize(nil) }
         panel?.orderFrontRegardless()
         panel?.makeKey()
     }
@@ -132,7 +134,7 @@ struct ControlPanelView: View {
                     StatusDot(ok: engine.hasScreenAccess, text: engine.hasScreenAccess ? "Screen access OK" : "No screen access")
                 }
                 .font(.caption)
-                Text("⌃⌥O hides this panel")
+                Text("⌃⌥O hides or shows this panel")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .padding(.top, 4)

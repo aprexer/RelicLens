@@ -4,7 +4,7 @@
 
 It's built for people playing the Windows version of Warframe on a Mac through CrossOver. Overwolf (and with it AlecaFrame) doesn't run on macOS, and WFInfo is Windows-only, so Mac players have had nothing like them. RelicLens fills that gap with a native Mac app.
 
-> **Status: early release (v1.3).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
+> **Status: early release (v1.4).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
 
 ---
 
@@ -60,7 +60,7 @@ It triggers automatically when the reward screen opens. You can also press **Con
 - Use the **Live orders** button to open the item on warframe.market before a trade.
 
 ### Control panel
-Press **Control-Option-O** to show or hide the RelicLens panel. It floats above the game, even in fullscreen, so you can change settings in the middle of a session. Its tabs:
+Press **Control-Option-O** to show or hide the RelicLens panel. It floats above the game, even in fullscreen, so you can change settings in the middle of a session. You can also minimize it to the Dock; Control-Option-O brings it back. Its tabs:
 
 - **Overlay**: turn the relic labels and reward prices on or off, pick a recommendation mode, choose how often the screen is checked, and see the app's status
 - **Relics**: the relic browser

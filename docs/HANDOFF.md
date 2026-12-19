@@ -10,6 +10,7 @@ This picks up from a long chat session that built RelicLens from scratch. Everyt
 | v1.1 (live relic labels, pick advisor, odds card, control panel) | Built and running on Ben's Mac, relic labels confirmed working in-game. **Pushed to GitHub and tagged `v1.1`** (19 Dec 2026). No GitHub Release created yet. |
 | v1.2 (updater) | **Released** 19 Dec 2026: tag `v1.2` + GitHub Release (the first Release; updater checks Releases only). |
 | v1.3 (downloadable app) | **Released** 19 Dec 2026: tag `v1.3` + GitHub Release with `RelicLens.zip` (universal, ad-hoc signed). First version that downloaded-app users have; its updater is the first real end-to-end update test when v1.4 ships. |
+| v1.4 (minimize) | **Released** 19 Dec 2026: the control panel can be minimized; ⌃⌥O and the menu restore it. First update that v1.3 downloaded-app users receive through the updater. |
 | README for v1.1 | Updated (still marked "early release") |
 | Git | This folder is connected to `Aprexer/RelicLens` (`main`). Repo-local identity: `Aprexer <Aprexer@users.noreply.github.com>`, same as v1.0. |
 | Roadmap | Written: `docs/ROADMAP.md` (also as a Claude doc: https://claude.ai/artifact/Bm5z9BDeLkZsoEFyWY8tK7) |
