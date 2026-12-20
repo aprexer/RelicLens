@@ -252,15 +252,16 @@ final class TradeStore: ObservableObject {
         saveDetected()
     }
 
-    /// Confirms detected trades whose net plat matches a change in the platinum counter.
+    /// Confirms a detected trade whose net plat uniquely matches a change in the platinum counter.
+    /// If two candidates share the same `platBefore` and `netPlat` (e.g. a cancelled 20p trade
+    /// followed by a completed 20p trade), leave them for the user so both aren't confirmed at once.
     private func autoConfirmDetected(with reading: CurrencyReading, now: Date) {
         let matches = unconfirmedTrades.filter {
             now.timeIntervalSince($0.detectedAt) <= TradeCompletion.autoConfirmWindow
                 && TradeCompletion.platinumConfirms(before: $0.platBefore, after: reading.platinum, netPlat: $0.netPlat)
         }
-        for c in matches {
-            confirmDetectedTrade(id: c.id, note: "Detected; confirmed by the platinum counter changing by \(c.netPlat)p")
-        }
+        guard matches.count == 1, let only = matches.first else { return }
+        confirmDetectedTrade(id: only.id, note: "Detected; confirmed by the platinum counter changing by \(only.netPlat)p")
     }
 
     func removeTrade(id: UUID) {
@@ -381,18 +382,28 @@ final class TradeStore: ObservableObject {
         return CGImageDestinationFinalize(dest) ? name : nil
     }
 
-    func pruneExpiredProofs(retentionDays: Int) {
+    func pruneExpiredProofs(retentionDays: Int, now: Date = Date()) {
         guard retentionDays > 0 else { return }
-        let cutoff = Date().addingTimeInterval(-Double(retentionDays) * 86_400)
-        var changed = false
+        let cutoff = now.addingTimeInterval(-Double(retentionDays) * 86_400)
+        var tradesChanged = false
         for i in trades.indices {
             if let file = trades[i].proofFilename, trades[i].timestamp < cutoff {
                 try? FileManager.default.removeItem(at: proofsDir.appendingPathComponent(file))
                 trades[i].proofFilename = nil
-                changed = true
+                tradesChanged = true
             }
         }
-        if changed { saveTrades() }
+        if tradesChanged { saveTrades() }
+
+        var detectedChanged = false
+        for i in unconfirmedTrades.indices {
+            if let file = unconfirmedTrades[i].proofFilename, unconfirmedTrades[i].detectedAt < cutoff {
+                try? FileManager.default.removeItem(at: proofsDir.appendingPathComponent(file))
+                unconfirmedTrades[i].proofFilename = nil
+                detectedChanged = true
+            }
+        }
+        if detectedChanged { saveDetected() }
     }
 
     // MARK: Persistence

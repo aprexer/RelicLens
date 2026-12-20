@@ -538,9 +538,14 @@ final class MarketStore: ObservableObject {
             profile = prof
             authStatus = "Signed in as \(prof.ingameName)"
             try? await refreshMyOrders()
-        } catch {
+        } catch let err as MarketError where err.status == 401 {
+            secrets.delete(account: Self.accessAccount)
+            secrets.delete(account: Self.refreshAccount)
             profile = nil
             authStatus = "Session expired — please sign in again"
+        } catch {
+            profile = nil
+            authStatus = "Couldn't reach warframe.market — will retry when online"
         }
     }
 

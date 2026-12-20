@@ -804,6 +804,80 @@ func runReviewFixTests(_ t: TestSuite) async {
         t.check(!LiveSyncPolicy.shouldStop(lastActivity: now.addingTimeInterval(-60), now: now), "Keeps running after 1 minute")
         t.check(LiveSyncPolicy.shouldStop(lastActivity: now.addingTimeInterval(-301), now: now), "Stops after 5 minutes idle")
     }
+
+    await t.group("v1.7 follow-up: ambiguous same-plat trades, unconfirmed proof pruning & Riven FIFO") {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rl-followup-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = TradeStore(directory: dir)
+        store.ordersProvider = { [] }
+        let t0 = Date()
+        store.recordCurrency(CurrencyReading(credits: 500_000, platinum: 500), now: t0)
+
+        // BuyerA cancels a 20p trade, BuyerB completes a 20p trade 2 minutes later (both staged at platBefore = 500)
+        _ = store.stageDetectedTrade(partner: "BuyerA", itemsGiven: ["Braton Prime Set"], platGiven: 0,
+                                     itemsReceived: [], platReceived: 20, now: t0.addingTimeInterval(20))
+        let second = store.stageDetectedTrade(partner: "BuyerB", itemsGiven: ["Lex Prime Set"], platGiven: 0,
+                                              itemsReceived: [], platReceived: 20, now: t0.addingTimeInterval(140))
+        t.checkEqual(store.unconfirmedTrades.count, 2, "Two distinct 20p candidates staged")
+
+        // A single +20p move is ambiguous across two candidates, so neither should blindly double-confirm
+        store.recordCurrency(CurrencyReading(credits: 500_000, platinum: 520), now: t0.addingTimeInterval(180))
+        t.checkEqual(store.trades.count, 0, "Ambiguous +20p doesn't double-confirm both trades")
+        t.checkEqual(store.unconfirmedTrades.count, 2, "Both stay staged for user confirmation")
+
+        // Once the cancelled first trade is discarded, a subsequent unique match auto-confirms cleanly
+        store.discardDetectedTrade(id: store.unconfirmedTrades.last!.id)
+        store.recordCurrency(CurrencyReading(credits: 500_000, platinum: 520), now: t0.addingTimeInterval(185))
+        t.checkEqual(store.trades.count, 1, "Unambiguous single candidate auto-confirms")
+        t.checkEqual(store.trades.first?.partner, second.partner, "Confirmed the remaining BuyerB trade")
+
+        // Expired proof pruning also cleans abandoned unconfirmedTrades screenshots
+        var oldCand = store.stageDetectedTrade(partner: "OldTrader", itemsGiven: ["Forma"], platGiven: 0,
+                                               itemsReceived: [], platReceived: 10,
+                                               now: t0.addingTimeInterval(-20 * 86_400))
+        let dummyProof = "stale-proof.png"
+        try? Data([0x89, 0x50]).write(to: store.proofsDir.appendingPathComponent(dummyProof))
+        // Re-save with dummy proof filename via JSON round-trip simulation
+        oldCand.proofFilename = dummyProof
+        let detFile = dir.appendingPathComponent("unconfirmed_trades.json")
+        try? JSONEncoder().encode([oldCand]).write(to: detFile)
+        let reloaded = TradeStore(directory: dir)
+        reloaded.pruneExpiredProofs(retentionDays: 14, now: t0)
+        t.checkEqual(reloaded.unconfirmedTrades.first?.proofFilename, nil, "Expired unconfirmed trade proof cleared")
+        t.check(!FileManager.default.fileExists(atPath: reloaded.proofsDir.appendingPathComponent(dummyProof).path),
+                "Expired unconfirmed trade proof PNG deleted from disk")
+
+        // RivenWatch FIFO eviction preserves recent offline sellers instead of intersecting with .prefix(8)
+        var watch = RivenWatch(weaponSlug: "torid", weaponName: "Torid", requiredPositives: ["critical_chance"],
+                               requireNegative: false, maxBuyoutPlat: 500)
+        t.check(watch.rememberAuction("a1", limit: 3), "First auction is new")
+        t.check(!watch.rememberAuction("a1", limit: 3), "Same auction isn't re-alerted")
+        _ = watch.rememberAuction("a2", limit: 3)
+        _ = watch.rememberAuction("a3", limit: 3)
+        _ = watch.rememberAuction("a4", limit: 3) // evicts oldest "a1", keeps "a2", "a3", "a4"
+        t.checkEqual(watch.seenAuctionIDs.count, 3, "FIFO caps seen set at limit")
+        t.check(watch.seenAuctionIDs.contains("a2") && watch.seenAuctionIDs.contains("a3"),
+                "Recent offline auctions remain remembered")
+        t.check(!watch.seenAuctionIDs.contains("a1"), "Oldest auction evicted first")
+
+        // Backward-compatible decoding of v1.7 RivenWatch JSON (without seenAuctionOrder key)
+        let legacyJSON = """
+        {
+          "id": "\(UUID().uuidString)",
+          "weaponSlug": "torid",
+          "weaponName": "Torid",
+          "requiredPositives": ["critical_chance"],
+          "requireNegative": false,
+          "maxBuyoutPlat": 400,
+          "enabled": true,
+          "seenAuctionIDs": ["x1", "x2"]
+        }
+        """.data(using: .utf8)!
+        let decodedWatch = try JSONDecoder().decode(RivenWatch.self, from: legacyJSON)
+        t.checkEqual(decodedWatch.seenAuctionIDs.count, 2, "Legacy RivenWatch JSON decodes seenAuctionIDs")
+        t.checkEqual(decodedWatch.seenAuctionOrder.count, 2, "Legacy RivenWatch JSON seeds seenAuctionOrder")
+    }
 }
 
 func runOnlineTests(_ t: TestSuite) async {

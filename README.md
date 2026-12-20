@@ -4,7 +4,7 @@
 
 It's built for people playing the Windows version of Warframe on a Mac through CrossOver. Overwolf (and with it AlecaFrame) doesn't run on macOS, and WFInfo is Windows-only, so Mac players have had nothing like them. RelicLens fills that gap with a native Mac app.
 
-> **Status: early release (v1.7).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
+> **Status: early release (v1.8).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
 
 ---
 

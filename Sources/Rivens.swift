@@ -61,6 +61,8 @@ struct RivenValuation: Sendable {
 }
 
 struct RivenWatch: Codable, Identifiable, Equatable, Sendable {
+    static let maxRememberedAuctions = 250
+
     var id = UUID()
     var weaponSlug: String
     var weaponName: String
@@ -69,7 +71,59 @@ struct RivenWatch: Codable, Identifiable, Equatable, Sendable {
     var maxBuyoutPlat: Int
     var enabled: Bool = true
     var seenAuctionIDs: Set<String> = []
+    var seenAuctionOrder: [String] = []
     var lastMatchSummary: String?
+
+    init(id: UUID = UUID(), weaponSlug: String, weaponName: String, requiredPositives: [String],
+         requireNegative: Bool, maxBuyoutPlat: Int, enabled: Bool = true,
+         seenAuctionIDs: Set<String> = [], seenAuctionOrder: [String] = [], lastMatchSummary: String? = nil) {
+        self.id = id
+        self.weaponSlug = weaponSlug
+        self.weaponName = weaponName
+        self.requiredPositives = requiredPositives
+        self.requireNegative = requireNegative
+        self.maxBuyoutPlat = maxBuyoutPlat
+        self.enabled = enabled
+        self.seenAuctionIDs = seenAuctionIDs
+        self.seenAuctionOrder = seenAuctionOrder.isEmpty ? Array(seenAuctionIDs) : seenAuctionOrder
+        self.lastMatchSummary = lastMatchSummary
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, weaponSlug, weaponName, requiredPositives, requireNegative, maxBuyoutPlat
+        case enabled, seenAuctionIDs, seenAuctionOrder, lastMatchSummary
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        weaponSlug = try c.decode(String.self, forKey: .weaponSlug)
+        weaponName = try c.decode(String.self, forKey: .weaponName)
+        requiredPositives = try c.decode([String].self, forKey: .requiredPositives)
+        requireNegative = try c.decode(Bool.self, forKey: .requireNegative)
+        maxBuyoutPlat = try c.decode(Int.self, forKey: .maxBuyoutPlat)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        let set = try c.decodeIfPresent(Set<String>.self, forKey: .seenAuctionIDs) ?? []
+        let order = try c.decodeIfPresent([String].self, forKey: .seenAuctionOrder) ?? Array(set)
+        seenAuctionOrder = order
+        seenAuctionIDs = set.isEmpty ? Set(order) : set
+        lastMatchSummary = try c.decodeIfPresent(String.self, forKey: .lastMatchSummary)
+    }
+
+    /// Records an auction ID as seen and evicts the oldest IDs in FIFO order once above `limit`,
+    /// so sellers who briefly go offline aren't forgotten and re-notified.
+    mutating func rememberAuction(_ auctionID: String, limit: Int = Self.maxRememberedAuctions) -> Bool {
+        guard !seenAuctionIDs.contains(auctionID) else { return false }
+        seenAuctionIDs.insert(auctionID)
+        seenAuctionOrder.append(auctionID)
+        if seenAuctionOrder.count > limit {
+            let overflow = seenAuctionOrder.count - limit
+            let evicted = seenAuctionOrder.prefix(overflow)
+            for old in evicted { seenAuctionIDs.remove(old) }
+            seenAuctionOrder.removeFirst(overflow)
+        }
+        return true
+    }
 }
 
 // MARK: - Grader & Parser
@@ -456,19 +510,13 @@ final class RivenStore: ObservableObject {
             guard let val = try? await searchAuctions(weaponSlug: w.weaponSlug,
                                                       positiveSlugs: posSet,
                                                       hasNegative: w.requireNegative) else { continue }
-            // Keep the seen list to auctions still listed, so it can't grow forever.
-            if watches[i].seenAuctionIDs.count > 300 {
-                watches[i].seenAuctionIDs.formIntersection(val.closestAuctions.map(\.id))
-                changed = true
-            }
             for a in val.closestAuctions {
                 guard let buyout = a.buyoutPrice, buyout <= w.maxBuyoutPlat else { continue }
                 guard a.sellerStatus == "ingame" || a.sellerStatus == "online" else { continue }
                 let aPos = Set(a.attributes.filter(\.positive).map(\.slug))
                 guard posSet.isSubset(of: aPos) else { continue }
                 if w.requireNegative && !a.attributes.contains(where: { !$0.positive }) { continue }
-                if !watches[i].seenAuctionIDs.contains(a.id) {
-                    watches[i].seenAuctionIDs.insert(a.id)
+                if watches[i].rememberAuction(a.id) {
                     let summary = "\(w.weaponName) \(a.rivenName) — \(buyout)p (\(a.sellerName))"
                     watches[i].lastMatchSummary = summary
                     changed = true

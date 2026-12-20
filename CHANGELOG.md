@@ -6,6 +6,15 @@ Every change that players or contributors would notice goes here, newest first. 
 
 ## [Unreleased]
 
+## [1.8] - 2026-12-19
+
+### Fixed
+- A cancelled trade followed by a second trade for the exact same platinum amount could auto-confirm both from a single platinum change; ambiguous same-amount trades now wait for your click instead of logging twice.
+- Old trade screenshots attached to unconfirmed trades are now cleaned up alongside completed trades after your chosen retention period.
+- Riven Sniper remembers the most recent 250 auctions in order, so a seller who briefly goes offline isn't forgotten and notified again when they return.
+- Unconfirmed detected trades now show an orange badge on **Trades & Stats** and in the ◆ menu, and manual trade scans (`Control-Option-R`) say the trade was staged rather than already recorded.
+- Clicking **Sold 1** or refreshing listings in the **Market** tab now updates each row's quantity and price fields right away, and starting RelicLens while offline keeps your saved Keychain token instead of reporting an expired session.
+
 ## [1.7] - 2026-12-19
 
 ### Changed
@@ -92,7 +101,8 @@ Every change that players or contributors would notice goes here, newest first. 
 - Relic browser with plat per crack for each refinement and radshare value.
 - Price check for any prime part or set, with a link to live orders on warframe.market.
 
-[Unreleased]: https://github.com/Aprexer/RelicLens/compare/v1.7...HEAD
+[Unreleased]: https://github.com/Aprexer/RelicLens/compare/v1.8...HEAD
+[1.8]: https://github.com/Aprexer/RelicLens/compare/v1.7...v1.8
 [1.7]: https://github.com/Aprexer/RelicLens/compare/v1.6...v1.7
 [1.6]: https://github.com/Aprexer/RelicLens/compare/v1.5...v1.6
 [1.5]: https://github.com/Aprexer/RelicLens/compare/v1.4...v1.5

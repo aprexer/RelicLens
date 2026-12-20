@@ -597,6 +597,8 @@ private struct MyOrderRow: View {
             platText = String(order.platinum)
             qty = order.quantity
         }
+        .onChange(of: order.platinum) { _, newPlat in platText = String(newPlat) }
+        .onChange(of: order.quantity) { _, newQty in qty = newQty }
     }
 }
 

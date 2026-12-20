@@ -39,8 +39,9 @@ struct MenuContent: View {
             Button("Update available: \(r.tag)…") { ControlPanel.shared.showUpdates() }
             Divider()
         }
-        if !trades.pendingConfirmations.isEmpty {
-            Button("Confirm \(trades.pendingConfirmations.count) warframe.market sale(s)…") {
+        let waitingTrades = trades.pendingConfirmations.count + trades.unconfirmedTrades.count
+        if waitingTrades > 0 {
+            Button("Review \(waitingTrades) pending trade/listing confirmation(s)…") {
                 PanelState.shared.tab = .trades
                 ControlPanel.shared.show()
             }

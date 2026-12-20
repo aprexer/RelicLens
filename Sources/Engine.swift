@@ -186,6 +186,7 @@ final class LiveScanner {
             if LiveSyncPolicy.shouldStop(lastActivity: lastSyncActivity, now: Date()) {
                 e.liveSyncMode = .off
                 e.liveSyncStatus = "Live Sync turned itself off after 5 minutes with nothing new to read."
+                OverlayController.shared.showMessage("RelicLens: Live Sync turned off after 5 minutes idle", seconds: 4)
                 return
             }
             guard !e.isScanning, Engine.isWarframeFrontmost() else { return }
@@ -796,7 +797,7 @@ final class Engine: ObservableObject {
                     if let trade = TradeScreenMatcher.detect(lines: lines, index: fullIdx) {
                         recordDebug(lines: lines, cap: cap, label: "trade")
                         handleDetectedTrade(trade, proofImage: img)
-                        OverlayController.shared.showMessage("RelicLens: recorded trade (\(trade.platReceived)p in / \(trade.platOffered)p out)", seconds: 4)
+                        OverlayController.shared.showMessage("RelicLens: staged trade (\(trade.platReceived)p in / \(trade.platOffered)p out) — confirm in Trades & Stats", seconds: 4)
                         return
                     }
 

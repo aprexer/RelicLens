@@ -132,8 +132,9 @@ struct ControlPanelView: View {
                             Label(t.rawValue, systemImage: t.icon)
                                 .lineLimit(1)
                             Spacer(minLength: 2)
-                            if t == .trades && !trades.pendingConfirmations.isEmpty {
-                                Text("\(trades.pendingConfirmations.count)")
+                            let tradeActionsWaiting = trades.pendingConfirmations.count + trades.unconfirmedTrades.count
+                            if t == .trades && tradeActionsWaiting > 0 {
+                                Text("\(tradeActionsWaiting)")
                                     .font(.caption2.bold())
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
