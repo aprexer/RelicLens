@@ -1090,7 +1090,7 @@ private struct RivenSniperPane: View {
     }
 }
 
-// MARK: - Phase 6: Foundry Crafting Trees & Mastery Helper
+// MARK: - AlecaFrame-Style Mastery, Missing Primes & Whole-Profile Progress Hub
 
 struct FoundryMasteryView: View {
     @EnvironmentObject var store: DataStore
@@ -1098,107 +1098,107 @@ struct FoundryMasteryView: View {
     @ObservedObject private var foundry = FoundryStore.shared
     @ObservedObject private var inventory = InventoryStore.shared
 
-    @State private var query = ""
-    @State private var filter = 0 // 0: Unmastered, 1: Ready to Craft, 2: Mastered, 3: All
-    @State private var category = "All"
-    @State private var selectedName: String?
-
-    private let categories = ["All", "Warframes", "Primary", "Secondary", "Melee", "Archwing", "Sentinels", "Pets"]
-
-    private var filteredItems: [MasteryEquipment] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return foundry.catalogue.filter { eq in
-            if category != "All" && eq.category != category { return false }
-            if !q.isEmpty && !eq.name.lowercased().contains(q) { return false }
-            let isM = foundry.isMastered(eq.name)
-            switch filter {
-            case 0: return !isM
-            case 1: return !isM && foundry.isReadyToCraft(eq, inventory: inventory)
-            case 2: return isM
-            default: return true
-            }
-        }
-    }
+    @State private var mainMode = 0 // 0: Missing Primes, 1: Easiest Mastery Up, 2: Whole Profile
+    @State private var showSyncGuide = false
+    @State private var showMROverridePopover = false
+    @State private var mrInput = ""
+    @State private var totalXPInput = ""
 
     var body: some View {
-        let prog = foundry.progress()
+        let prog = foundry.progress(using: store)
+        let primeRows = foundry.primeChecklist(store: store, inventory: inventory)
+        let readyPrimes = primeRows.filter { !$0.isMastered && $0.isReadyToCraft }.count
+        let oneAwayPrimes = primeRows.filter { !$0.isMastered && !$0.isReadyToCraft && ($0.requiredUnits - $0.ownedUnits) == 1 }.count
+
         VStack(alignment: .leading, spacing: 8) {
+            // Hero Mastery & Prime Summary Bar
             HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(prog.rankLabel) · \(prog.masteredCount)/\(prog.totalCount) Mastered (\(prog.earnedXP.formatted()) XP)")
-                        .font(.headline)
-                    ProgressView(value: Double(prog.xpIntoCurrentRank), total: Double(max(1, prog.xpNeededForNextRank)))
-                        .frame(width: 320)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(prog.rankLabel)
+                            .font(.title2.bold())
+                            .foregroundStyle(.yellow)
+                        Text("→ \(prog.nextRankLabel) in \(prog.xpRemainingToNextRank.formatted()) XP")
+                            .font(.callout.bold())
+                        Button("Set MR / XP…") {
+                            mrInput = prog.rank > 0 ? String(prog.rank) : ""
+                            totalXPInput = prog.earnedXP > 0 ? String(prog.earnedXP) : ""
+                            showMROverridePopover.toggle()
+                        }
+                        .controlSize(.mini)
+                        .popover(isPresented: $showMROverridePopover) {
+                            MROverrideSheet(mrInput: $mrInput, totalXPInput: $totalXPInput)
+                                .frame(width: 340)
+                        }
+                    }
+                    HStack(spacing: 10) {
+                        ProgressView(value: Double(prog.xpIntoCurrentRank), total: Double(max(1, prog.xpNeededForNextRank)))
+                            .frame(width: 220)
+                        let framesNeeded = Int(ceil(Double(prog.xpRemainingToNextRank) / 6_000.0))
+                        let weapsNeeded = Int(ceil(Double(prog.xpRemainingToNextRank) / 3_000.0))
+                        Text("(~\(framesNeeded) Warframes or \(weapsNeeded) Weapons)")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
+
+                Divider().frame(height: 36)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Primes: \(prog.primesMastered)/\(prog.primesTotal) Mastered")
+                        .font(.callout.bold())
+                    Text("\(readyPrimes) Ready to Craft · \(oneAwayPrimes) 1 Part Away · Profile \(prog.masteredCount)/\(prog.totalCount)")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+
                 Spacer()
-                Button("Scan Profile → Equipment Page") {
-                    engine.scanProfileMasteryPage(markAllVisible: false)
+
+                if engine.liveSyncMode != .off {
+                    Button {
+                        engine.liveSyncMode = .off
+                    } label: {
+                        Label("Stop Live Sync", systemImage: "stop.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                }
+
+                Button {
+                    showSyncGuide.toggle()
+                } label: {
+                    Label(showSyncGuide ? "Hide Sync Guide" : "Sync My Profile & Primes", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .buttonStyle(.borderedProminent)
-                Button("Refresh Catalogue") {
-                    Task { await foundry.refreshCatalogueIfNeeded(force: true) }
-                }
             }
             .padding(.horizontal, 12)
 
+            if showSyncGuide || (prog.masteredCount == 0 && inventory.counts.isEmpty) {
+                GuidedSyncDrawer(onDismiss: { showSyncGuide = false })
+                    .padding(.horizontal, 12)
+            }
+
+            // 3 Main AlecaFrame Sub-Views
             HStack {
-                TextField("Search Warframes, weapons, companions…", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                Picker("Category", selection: $category) {
-                    ForEach(categories, id: \.self) { Text($0).tag($0) }
-                }
-                .frame(width: 170)
-                Picker("", selection: $filter) {
-                    Text("Unmastered").tag(0)
-                    Text("Ready to Craft").tag(1)
-                    Text("Mastered").tag(2)
-                    Text("All").tag(3)
+                Picker("", selection: $mainMode) {
+                    Text("Missing Primes (\(max(0, prog.primesTotal - prog.primesMastered)))").tag(0)
+                    Text("Easiest Mastery Rank-Up").tag(1)
+                    Text("Whole Profile (\(prog.masteredCount)/\(prog.totalCount))").tag(2)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 330)
+                .frame(width: 560)
+                Spacer()
+                Text(foundry.statusText).font(.caption2).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 12)
 
             Divider()
 
-            let items = filteredItems
-            HSplitView {
-                List(items, selection: $selectedName) { eq in
-                    let isM = foundry.isMastered(eq.name)
-                    let ready = foundry.isReadyToCraft(eq, inventory: inventory)
-                    HStack {
-                        Button {
-                            foundry.toggleMastered(eq.name)
-                        } label: {
-                            Image(systemName: isM ? "checkmark.seal.fill" : "circle")
-                                .foregroundStyle(isM ? .yellow : .secondary)
-                        }
-                        .buttonStyle(.plain)
-
-                        VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 5) {
-                                Text(eq.name).bold()
-                                if eq.isPrime { Badge("PRIME", .yellow) }
-                                if !isM && ready { Badge("READY", .green) }
-                            }
-                            Text("\(eq.category) · MR \(eq.masteryReq) · \(eq.masteryXP.formatted()) XP")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-                }
-                .frame(minWidth: 360)
-
-                Group {
-                    if let sel = selectedName, let eq = foundry.catalogue.first(where: { $0.name == sel }) {
-                        CraftingTreePane(equipment: eq)
-                    } else {
-                        Text("Pick any Warframe or weapon to see its crafting tree, owned parts, and relic sources")
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-                .frame(minWidth: 380)
+            switch mainMode {
+            case 0:
+                MissingPrimesTab(rows: primeRows)
+            case 1:
+                EasiestMasteryTab()
+            default:
+                WholeProfileChecklistTab()
             }
         }
         .padding(.top, 4)
@@ -1210,76 +1210,798 @@ struct FoundryMasteryView: View {
     }
 }
 
-private struct CraftingTreePane: View {
+private struct MROverrideSheet: View {
+    @ObservedObject private var foundry = FoundryStore.shared
+    @Binding var mrInput: String
+    @Binding var totalXPInput: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Match Your In-Game Mastery").font(.headline)
+            Text("Star Chart junctions and Railjack/Duviri Intrinsics add extra Mastery XP beyond equipment. Enter your current MR or exact Total Mastery XP from 'Show Profile' in Warframe.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("Current MR:")
+                TextField("e.g. 16", text: $mrInput).textFieldStyle(.roundedBorder).frame(width: 70)
+                Button("Apply MR") {
+                    if let mr = Int(mrInput), (0...60).contains(mr) {
+                        foundry.overrideTotalXP = MasteryMath.xpRequired(forRank: mr)
+                    }
+                }
+            }
+            HStack {
+                Text("Or exact Total XP:")
+                TextField("e.g. 725000", text: $totalXPInput).textFieldStyle(.roundedBorder).frame(width: 110)
+                Button("Apply XP") {
+                    let clean = totalXPInput.replacingOccurrences(of: ",", with: "")
+                    if let xp = Int(clean), xp >= 0 {
+                        foundry.overrideTotalXP = xp
+                    }
+                }
+            }
+            if foundry.overrideTotalXP != nil {
+                Button("Reset to Equipment-Only XP", role: .destructive) {
+                    foundry.overrideTotalXP = nil
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+    }
+}
+
+private struct GuidedSyncDrawer: View {
+    @EnvironmentObject var engine: Engine
+    @EnvironmentObject var store: DataStore
+    @ObservedObject private var foundry = FoundryStore.shared
+    let onDismiss: () -> Void
+    @State private var importNote: String?
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("How to sync your whole Warframe profile safely (no memory reading — 100% screen-based)", systemImage: "shield.lefthalf.filled")
+                        .font(.subheadline.bold())
+                    Spacer()
+                    Button("Close") { onDismiss() }.controlSize(.small)
+                }
+
+                if !engine.liveSyncStatus.isEmpty {
+                    Text(engine.liveSyncStatus)
+                        .font(.caption.bold())
+                        .foregroundStyle(.green)
+                }
+
+                HStack(alignment: .top, spacing: 10) {
+                    // Step 1: Profile Mastery
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("1. Sync Mastered Items (Whole Profile)").font(.caption.bold())
+                        Text("In Warframe: **Esc → Show Profile → Equipment** → set Sort to **Progress**. Click below, scroll down through your Mastered rows, and click Stop before the grey unmastered items.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Button(engine.liveSyncMode == .profileAllVisible ? "● Stop Sweep" : "Live Sweep (Sorted by Progress)") {
+                                engine.liveSyncMode = (engine.liveSyncMode == .profileAllVisible) ? .off : .profileAllVisible
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                            .tint(engine.liveSyncMode == .profileAllVisible ? .green : .accentColor)
+
+                            Button(engine.liveSyncMode == .profileAuto ? "● Stop Auto" : "Auto-Detect Bright") {
+                                engine.liveSyncMode = (engine.liveSyncMode == .profileAuto) ? .off : .profileAuto
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Divider().frame(height: 68)
+
+                    // Step 2: Owned Prime Parts & Relics
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("2. Sync Owned Prime Parts & Relics").font(.caption.bold())
+                        Text("In Warframe: **Esc → Equipment → Inventory → Prime Parts** (and **Void Relics**). Turn this on and scroll down — every part & `×N` stack count merges automatically!")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Button(engine.liveSyncMode == .inventoryParts ? "● Stop Inventory Sync" : "Live Sync Inventory & Relics") {
+                                engine.liveSyncMode = (engine.liveSyncMode == .inventoryParts) ? .off : .inventoryParts
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                            .tint(engine.liveSyncMode == .inventoryParts ? .green : .accentColor)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Divider().frame(height: 68)
+
+                    // Step 3: Quick Shortcuts & Import
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("3. Quick Shortcuts & Import").font(.caption.bold())
+                        HStack(spacing: 6) {
+                            Button("Mark MK1s Mastered") {
+                                let mk1s = foundry.catalogue.map(\.name).filter { $0.hasPrefix("MK1-") }
+                                foundry.markBulk(mk1s, mastered: true)
+                                importNote = "Marked \(mk1s.count) MK1 weapons Mastered."
+                            }
+                            .controlSize(.small)
+                            Button("Paste WFInfo / List") {
+                                if let clip = NSPasteboard.general.string(forType: .string) {
+                                    let n = foundry.importMasteredList(clip)
+                                    importNote = n > 0 ? "Imported \(n) mastered items from clipboard." : "No matching item names found in clipboard."
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                        if let importNote {
+                            Text(importNote).font(.caption2).foregroundStyle(.green)
+                        } else {
+                            Text("Or click the ○ next to any item below to check it off.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 245, alignment: .leading)
+                }
+            }
+            .padding(4)
+        }
+    }
+}
+
+// MARK: - Sub-Tab 1: Missing Primes (AlecaFrame Prime Progress)
+
+private struct MissingPrimesTab: View {
+    @EnvironmentObject var store: DataStore
+    @ObservedObject private var foundry = FoundryStore.shared
+    let rows: [PrimeProgressRow]
+
+    @State private var query = ""
+    @State private var statusFilter = 0 // 0: Missing, 1: Ready, 2: 1-2 Missing, 3: Farmable/Owned Relics, 4: Cheap (<25p), 5: Mastered, 6: All
+    @State private var category = "All"
+    @State private var sortMode = 0     // 0: Closest to Done, 1: Cheapest Plat to Finish, 2: Most Owned Relics, 3: Name
+    @State private var selectedID: String?
+
+    private let categories = ["All", "Warframes", "Primary", "Secondary", "Melee", "Sentinels", "Archwing"]
+
+    private var filtered: [PrimeProgressRow] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        var list = rows.filter { r in
+            if category != "All" && r.primeSet.type != category { return false }
+            if !q.isEmpty && !r.primeSet.id.lowercased().contains(q)
+                && !r.parts.contains(where: { $0.part.name.lowercased().contains(q) }) {
+                return false
+            }
+            switch statusFilter {
+            case 0: return !r.isMastered
+            case 1: return !r.isMastered && r.isReadyToCraft
+            case 2: return !r.isMastered && !r.isReadyToCraft && (r.requiredUnits - r.ownedUnits) <= 2 && r.ownedUnits > 0
+            case 3: return !r.isMastered && (!r.primeSet.vaulted || r.hasUnvaultedRelicsForMissing || r.ownedRelicsForMissingCount > 0)
+            case 4: return !r.isMastered && r.platToFinish > 0 && r.platToFinish <= 25
+            case 5: return r.isMastered
+            default: return true
+            }
+        }
+
+        switch sortMode {
+        case 0:
+            list.sort {
+                let f0 = Double($0.ownedUnits) / Double(max(1, $0.requiredUnits))
+                let f1 = Double($1.ownedUnits) / Double(max(1, $1.requiredUnits))
+                if abs(f0 - f1) > 0.001 { return f0 > f1 }
+                if $0.ownedRelicsForMissingCount != $1.ownedRelicsForMissingCount {
+                    return $0.ownedRelicsForMissingCount > $1.ownedRelicsForMissingCount
+                }
+                return $0.platToFinish < $1.platToFinish
+            }
+        case 1:
+            list.sort {
+                if $0.isReadyToCraft != $1.isReadyToCraft { return $0.isReadyToCraft }
+                let p0 = $0.platToFinish > 0 ? $0.platToFinish : 9999
+                let p1 = $1.platToFinish > 0 ? $1.platToFinish : 9999
+                if abs(p0 - p1) > 0.01 { return p0 < p1 }
+                return $0.primeSet.id < $1.primeSet.id
+            }
+        case 2:
+            list.sort {
+                if $0.ownedRelicsForMissingCount != $1.ownedRelicsForMissingCount {
+                    return $0.ownedRelicsForMissingCount > $1.ownedRelicsForMissingCount
+                }
+                return !$0.primeSet.vaulted && $1.primeSet.vaulted
+            }
+        default:
+            list.sort { $0.primeSet.id < $1.primeSet.id }
+        }
+        return list
+    }
+
+    var body: some View {
+        let items = filtered
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                TextField("Search Prime or part (e.g. Wisp Prime, Nikana, Systems)…", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                Picker("Type", selection: $category) {
+                    ForEach(categories, id: \.self) { Text($0).tag($0) }
+                }
+                .frame(width: 150)
+                Picker("Show", selection: $statusFilter) {
+                    Text("Missing (Unmastered)").tag(0)
+                    Text("Ready to Craft").tag(1)
+                    Text("1–2 Parts Away").tag(2)
+                    Text("Farmable / Owned Relics").tag(3)
+                    Text("Cheap (< 25p to finish)").tag(4)
+                    Text("Mastered").tag(5)
+                    Text("All Primes").tag(6)
+                }
+                .frame(width: 215)
+                Picker("Sort", selection: $sortMode) {
+                    Text("Closest to Done").tag(0)
+                    Text("Cheapest to Finish").tag(1)
+                    Text("Most Owned Relics").tag(2)
+                    Text("Name").tag(3)
+                }
+                .frame(width: 185)
+            }
+            .padding(.horizontal, 12)
+
+            HSplitView {
+                List(items, selection: $selectedID) { row in
+                    PrimeChecklistListRow(row: row)
+                }
+                .frame(minWidth: 460)
+
+                Group {
+                    if let sel = selectedID, let r = rows.first(where: { $0.id == sel }) {
+                        MissingPrimeDetailPane(row: r)
+                    } else if let first = items.first {
+                        MissingPrimeDetailPane(row: first)
+                    } else {
+                        Text("No matching Prime items.")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(minWidth: 380)
+            }
+        }
+    }
+}
+
+private struct PrimeChecklistListRow: View {
+    @ObservedObject private var foundry = FoundryStore.shared
+    let row: PrimeProgressRow
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Button {
+                foundry.toggleMastered(row.primeSet.id)
+            } label: {
+                Image(systemName: row.isMastered ? "checkmark.seal.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(row.isMastered ? .yellow : .secondary)
+            }
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(row.primeSet.id).font(.callout.bold())
+                    Text("+\(row.masteryXP.formatted()) XP")
+                        .font(.caption2.bold())
+                        .foregroundStyle(row.masteryXP >= 6_000 ? .cyan : .secondary)
+                    if row.primeSet.vaulted {
+                        Badge("VAULTED", .orange)
+                    } else {
+                        Badge("IN DROPS", .green)
+                    }
+                    if row.ownedRelicsForMissingCount > 0 && !row.isReadyToCraft {
+                        Badge("\(row.ownedRelicsForMissingCount) RELICS OWNED", .green)
+                    }
+                }
+
+                // Inline Part Checklist Pills (just like AlecaFrame!)
+                HStack(spacing: 4) {
+                    ForEach(row.parts) { p in
+                        let ok = p.missingCount == 0
+                        Text("\(ok ? "✓" : "✗") \(p.shortLabel)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(RoundedRectangle(cornerRadius: 4)
+                                .fill(ok ? Color.green.opacity(0.24) : Color.orange.opacity(0.18)))
+                            .foregroundStyle(ok ? .green : .orange)
+                    }
+                }
+            }
+
+            Spacer()
+
+            VStack(alignment: .trailing, spacing: 2) {
+                if row.isMastered {
+                    Badge("MASTERED", .yellow)
+                } else if row.isReadyToCraft {
+                    Badge("READY TO CRAFT", .green)
+                } else {
+                    Text("\(row.ownedUnits)/\(row.requiredUnits) parts")
+                        .font(.caption.bold()).monospacedDigit()
+                    if row.platToFinish > 0 {
+                        Text("~\(Int(row.platToFinish.rounded()))p to finish")
+                            .font(.caption2.bold())
+                            .monospacedDigit()
+                            .foregroundStyle(.yellow)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+private struct MissingPrimeDetailPane: View {
     @EnvironmentObject var store: DataStore
     @ObservedObject private var foundry = FoundryStore.shared
     @ObservedObject private var inventory = InventoryStore.shared
-    let equipment: MasteryEquipment
+    let row: PrimeProgressRow
+
+    @State private var buyingPartName: String?
+    @State private var liveSellers: [MarketOrder] = []
+    @State private var loadingSellers = false
+    @State private var copiedOrderID: String?
 
     var body: some View {
-        let isM = foundry.isMastered(equipment.name)
-        let comps = foundry.componentStatus(for: equipment, inventory: inventory)
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    VStack(alignment: .leading) {
-                        Text(equipment.name).font(.title3.bold())
-                        Text("\(equipment.category) · Mastery Req \(equipment.masteryReq) · Max Rank \(equipment.maxRank) (\(equipment.masteryXP.formatted()) XP)")
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(row.primeSet.id).font(.title2.bold())
+                            if row.primeSet.vaulted { Badge("VAULTED", .orange) }
+                            else { Badge("IN DROPS", .green) }
+                        }
+                        Text("\(row.primeSet.type) · Mastery Req \(row.masteryReq) · +\(row.masteryXP.formatted()) Mastery XP")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button(isM ? "Marked Mastered ✓" : "Mark Mastered") {
-                        foundry.toggleMastered(equipment.name)
+                    Button(row.isMastered ? "Mastered ✓" : "Mark Mastered") {
+                        foundry.toggleMastered(row.primeSet.id)
                     }
                     .buttonStyle(.borderedProminent)
                 }
 
-                if let credits = equipment.buildPrice {
-                    Text("Foundry build cost: \(credits.formatted()) Credits")
-                        .font(.caption).foregroundStyle(.secondary)
+                // Cost Summary Box
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading) {
+                        Text("Parts owned").font(.caption2).foregroundStyle(.secondary)
+                        Text("\(row.ownedUnits) / \(row.requiredUnits)").font(.headline)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Cost to finish missing").font(.caption2).foregroundStyle(.secondary)
+                        Text(row.isReadyToCraft ? "0 plat (Ready!)" : fmtPlat(row.platToFinish))
+                            .font(.headline).foregroundStyle(row.isReadyToCraft ? .green : .yellow)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Full Set price").font(.caption2).foregroundStyle(.secondary)
+                        Text(fmtPlat(row.fullSetPlat)).font(.headline)
+                    }
                 }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.05)))
 
                 Divider()
-                Text("Crafting Tree & Components").font(.subheadline.bold())
+                Text("Part-by-Part Checklist & How to Get Missing Pieces").font(.subheadline.bold())
 
-                if comps.isEmpty {
-                    Text("No sub-components listed (market/dojo blueprint or direct acquisition).")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    ForEach(comps, id: \.component.name) { entry in
-                        let c = entry.component
-                        let have = entry.owned
-                        let isTracked = c.name.contains("Prime") || c.name.contains("Blueprint")
-                        let relics = store.relicsDropping(c.name)
-                        let plat = store.priceMap[c.name]?.plat ?? store.items[c.name]?.plat
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Image(systemName: (!isTracked || have >= c.count) ? "checkmark.circle.fill" : "circle.dashed")
-                                    .foregroundStyle(have >= c.count ? .green : (isTracked ? .orange : .secondary))
-                                Text("\(c.name) ×\(c.count)").font(.callout.bold())
-                                Spacer()
-                                if isTracked {
-                                    Text("Owned: \(have)")
-                                        .font(.caption).monospacedDigit()
-                                        .foregroundStyle(have >= c.count ? .green : .orange)
-                                }
-                                if let plat {
-                                    Text(fmtPlat(plat)).font(.caption).monospacedDigit().foregroundStyle(.yellow)
-                                }
+                ForEach(row.parts) { p in
+                    let done = p.missingCount == 0
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Image(systemName: done ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                .foregroundStyle(done ? .green : .orange)
+                            Text(p.part.name).font(.callout.bold())
+                            Spacer()
+                            Button("–") { inventory.adjustCount(by: -1, for: p.part.name) }.controlSize(.mini)
+                            Text("\(p.ownedCount)/\(p.part.requiredCount)")
+                                .font(.callout.bold()).monospacedDigit()
+                                .foregroundStyle(done ? .green : .orange)
+                            Button("+") { inventory.adjustCount(by: 1, for: p.part.name) }.controlSize(.mini)
+                        }
+
+                        if !done {
+                            // 1. Owned Relics!
+                            if !p.ownedRelics.isEmpty {
+                                let ownedDesc = p.ownedRelics.map { "\($0.relicID) (×\($0.ownedCount), \($0.rarity.label))" }.joined(separator: ", ")
+                                Text("🟢 Crack relics you ALREADY OWN: \(ownedDesc)")
+                                    .font(.caption).foregroundStyle(.green)
                             }
-                            if have < c.count, !relics.isEmpty {
-                                let openRelics = relics.filter { !$0.relic.vaulted }
-                                let list = (openRelics.isEmpty ? relics : openRelics).prefix(5)
-                                let desc = list.map { "\($0.relic.id) (\($0.rarity.label))\( $0.relic.vaulted ? " [Vaulted]" : "")" }.joined(separator: ", ")
-                                Text("Drops from: \(desc)")
+
+                            // 2. Unvaulted Relics + Top Mission to Farm!
+                            if !p.unvaultedRelics.isEmpty {
+                                Text("🪐 Unvaulted relics: \(p.unvaultedRelics.prefix(6).joined(separator: ", "))")
+                                    .font(.caption)
+                                if let firstRelic = p.unvaultedRelics.first,
+                                   let topFarm = store.farmLocations(for: firstRelic).first {
+                                    Text(String(format: "   Best farm for %@: %@ (%.1f%%)", firstRelic, topFarm.place, topFarm.chance))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                            } else if p.ownedRelics.isEmpty {
+                                Text("🔒 Vaulted part — trade with players or check Varzia's Prime Resurgence.")
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
+
+                            // 3. Buy Missing Part Inline on warframe.market!
+                            HStack {
+                                Text("Market avg: \(fmtPlat(p.unitPlat))")
+                                    .font(.caption).foregroundStyle(.yellow)
+                                Button(buyingPartName == p.part.name ? "Refresh Sellers" : "Buy Missing Part (/w)…") {
+                                    Task { await loadSellers(for: p.part.name) }
+                                }
+                                .controlSize(.small)
+                            }
+
+                            if buyingPartName == p.part.name {
+                                if loadingSellers {
+                                    ProgressView().controlSize(.small)
+                                } else if liveSellers.isEmpty {
+                                    Text("No online sellers found right now.").font(.caption2).foregroundStyle(.secondary)
+                                } else {
+                                    ForEach(liveSellers.prefix(3)) { o in
+                                        HStack {
+                                            Text("\(o.platinum)p").font(.caption.bold()).foregroundStyle(.yellow).frame(width: 38, alignment: .leading)
+                                            Text("\(o.sellerName) (\(o.sellerStatus))").font(.caption)
+                                            Spacer()
+                                            Button(copiedOrderID == o.id ? "Copied /w!" : "Copy /w") {
+                                                copyToClipboard(o.whisperText(itemName: p.part.name))
+                                                copiedOrderID = o.id
+                                            }
+                                            .controlSize(.mini)
+                                        }
+                                        .padding(.leading, 12)
+                                    }
+                                }
+                            }
                         }
-                        .padding(.vertical, 3)
                     }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(done ? 0.03 : 0.06)))
                 }
             }
             .padding(12)
+        }
+    }
+
+    private func loadSellers(for partName: String) async {
+        buyingPartName = partName
+        loadingSellers = true
+        liveSellers = (try? await MarketStore.shared.topOrders(for: partName))?.sell ?? []
+        loadingSellers = false
+    }
+}
+
+// MARK: - Sub-Tab 2: Easiest Mastery Rank-Up Advisor (Whole Profile)
+
+private struct EasiestMasteryTab: View {
+    @EnvironmentObject var store: DataStore
+    @ObservedObject private var foundry = FoundryStore.shared
+    @ObservedObject private var inventory = InventoryStore.shared
+
+    @State private var query = ""
+    @State private var sourceFilter = "All"
+    @State private var category = "All"
+    @State private var hideMRLocked = true
+    @State private var selectedID: String?
+
+    private let sourceOptions = [
+        "All",
+        AcquisitionKind.readyToCraft.rawValue,
+        AcquisitionKind.instantCredits.rawValue,
+        AcquisitionKind.marketBlueprint.rawValue,
+        AcquisitionKind.clanDojo.rawValue,
+        AcquisitionKind.cheapOrClosePrime.rawValue,
+        AcquisitionKind.bossOrMission.rawValue,
+        AcquisitionKind.farmablePrime.rawValue
+    ]
+
+    private var recommendations: [MasteryRecommendation] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return foundry.masteryRecommendations(store: store, inventory: inventory).filter { r in
+            if hideMRLocked && r.mrLocked { return false }
+            if sourceFilter != "All" && r.kind.rawValue != sourceFilter { return false }
+            if category != "All" && r.equipment.category != category { return false }
+            if !q.isEmpty && !r.equipment.name.lowercased().contains(q) && !r.badgeText.lowercased().contains(q) {
+                return false
+            }
+            return true
+        }
+    }
+
+    var body: some View {
+        let prog = foundry.progress(using: store)
+        let plan = foundry.fastestPlanToNextRank(store: store, inventory: inventory)
+        let recs = recommendations
+
+        VStack(alignment: .leading, spacing: 6) {
+            // Fastest Shopping List to Next MR
+            if !plan.isEmpty {
+                GroupBox("Fastest Path to \(prog.nextRankLabel) (\(prog.xpRemainingToNextRank.formatted()) XP needed)") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        let summary = plan.prefix(6).map { "\($0.equipment.name) (\($0.badgeText), +\($0.remainingXP / 1000)k)" }.joined(separator: "  →  ")
+                        Text(summary)
+                            .font(.caption.bold())
+                            .foregroundStyle(.yellow)
+                            .lineLimit(2)
+                        Text("Leveling tip: grab an Affinity Blessing in any Relay (Strata/Larunda), equip only the weapon(s) you're leveling, and run Sanctuary Onslaught or Sedna/Hydron in a public squad (shared Affinity gives 75% to your weapons!).")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .padding(2)
+                }
+                .padding(.horizontal, 12)
+            }
+
+            HStack(spacing: 8) {
+                TextField("Search item or source (e.g. Tenno Lab, Instant, Boss)…", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                Picker("How to get", selection: $sourceFilter) {
+                    ForEach(sourceOptions, id: \.self) { Text($0).tag($0) }
+                }
+                .frame(width: 225)
+                Picker("Type", selection: $category) {
+                    ForEach(["All", "Warframes", "Primary", "Secondary", "Melee", "Sentinels", "Archwing", "Pets"], id: \.self) {
+                        Text($0).tag($0)
+                    }
+                }
+                .frame(width: 145)
+                Toggle("Hide MR-locked", isOn: $hideMRLocked)
+            }
+            .padding(.horizontal, 12)
+
+            HSplitView {
+                List(recs, selection: $selectedID) { r in
+                    HStack(spacing: 8) {
+                        Button {
+                            foundry.toggleMastered(r.equipment.name)
+                        } label: {
+                            Image(systemName: "circle").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(r.equipment.name).bold()
+                                Badge(r.kind.rawValue.uppercased(), colorForKind(r.kind))
+                                if !r.keepForCrafting.isEmpty {
+                                    Badge("KEEP FOR CRAFT", .red)
+                                }
+                            }
+                            Text("\(r.equipment.category) · MR \(r.equipment.masteryReq) · \(r.badgeText)")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text("+\(r.remainingXP.formatted()) XP")
+                                .font(.caption.bold())
+                                .foregroundStyle(r.remainingXP >= 6_000 ? .cyan : .yellow)
+                            Text("Ease \(Int(r.easeScore.rounded()))")
+                                .font(.caption2).monospacedDigit().foregroundStyle(.green)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .frame(minWidth: 460)
+
+                Group {
+                    if let sel = selectedID, let r = recs.first(where: { $0.id == sel }) {
+                        HowToGetDetailPane(rec: r)
+                    } else if let first = recs.first {
+                        HowToGetDetailPane(rec: first)
+                    } else {
+                        Text("No unmastered items match your filter!")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(minWidth: 380)
+            }
+        }
+    }
+
+    private func colorForKind(_ k: AcquisitionKind) -> Color {
+        switch k {
+        case .readyToCraft, .instantCredits: return .green
+        case .marketBlueprint, .clanDojo: return .cyan
+        case .cheapOrClosePrime, .farmablePrime: return .yellow
+        case .bossOrMission: return .mint
+        case .vaultedPrime: return .orange
+        case .specialOrAdversary: return .purple
+        }
+    }
+}
+
+private struct HowToGetDetailPane: View {
+    @EnvironmentObject var store: DataStore
+    @ObservedObject private var foundry = FoundryStore.shared
+    @ObservedObject private var inventory = InventoryStore.shared
+    let rec: MasteryRecommendation
+
+    var body: some View {
+        let eq = rec.equipment
+        let comps = foundry.componentStatus(for: eq, inventory: inventory)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(eq.name).font(.title2.bold())
+                        Text("\(eq.category) · Mastery Req \(eq.masteryReq) · +\(rec.remainingXP.formatted()) Mastery XP (Max Rank \(eq.maxRank))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Mark Mastered ✓") {
+                        foundry.toggleMastered(eq.name)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+
+                if !rec.keepForCrafting.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                        Text("Don't sell \(eq.name) after hitting Rank 30! You still need it as a Foundry ingredient to craft: **\(rec.keepForCrafting.joined(separator: ", "))**.")
+                            .font(.caption)
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.20)))
+                }
+
+                GroupBox("How to get & master \(eq.name)") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(rec.howToSteps.enumerated()), id: \.offset) { i, step in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text("\(i + 1).")
+                                    .font(.callout.bold())
+                                    .foregroundStyle(.yellow)
+                                Text(step)
+                                    .font(.callout)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(4)
+                }
+
+                if !comps.isEmpty {
+                    Divider()
+                    Text("Crafting Blueprint & Ingredients").font(.subheadline.bold())
+                    if let bp = eq.bpCost {
+                        Text("Blueprint price: \(bp.formatted()) Credits (Orbiter Market)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let buildCr = eq.buildPrice {
+                        Text("Foundry build cost: \(buildCr.formatted()) Credits")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(comps, id: \.component.id) { entry in
+                        let c = entry.component
+                        let have = entry.owned
+                        let isPrimeOrBP = c.name.contains("Prime") || c.name.contains("Blueprint")
+                        HStack {
+                            Text("• \(c.name) ×\(c.count)").font(.callout)
+                            Spacer()
+                            if isPrimeOrBP {
+                                Text("Owned: \(have)")
+                                    .font(.caption).monospacedDigit()
+                                    .foregroundStyle(have >= c.count ? .green : .orange)
+                            }
+                            if let p = store.priceMap[c.name]?.plat ?? store.items[c.name]?.plat, p > 0 {
+                                Text(fmtPlat(p)).font(.caption).foregroundStyle(.yellow)
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    if let wiki = eq.wikiURL, let u = URL(string: wiki) {
+                        Button("Open Warframe Wiki") { NSWorkspace.shared.open(u) }
+                    }
+                    if eq.isPrime {
+                        Button("Check Set on warframe.market") {
+                            let row = PriceRow(name: "\(eq.name) Set", plat: nil, volume: nil, ducats: nil)
+                            NSWorkspace.shared.open(row.marketURL)
+                        }
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .padding(12)
+        }
+    }
+}
+
+// MARK: - Sub-Tab 3: Whole Profile Checklist
+
+private struct WholeProfileChecklistTab: View {
+    @ObservedObject private var foundry = FoundryStore.shared
+    @State private var query = ""
+    @State private var category = "All"
+    @State private var filter = 0 // 0: All, 1: Unmastered, 2: Mastered
+
+    private let categories = ["All", "Warframes", "Primary", "Secondary", "Melee", "Sentinels", "Pets", "Archwing", "Arch-Gun", "Arch-Melee"]
+
+    private var items: [MasteryEquipment] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return foundry.catalogue.filter { eq in
+            if category != "All" && eq.category != category { return false }
+            if !q.isEmpty && !eq.name.lowercased().contains(q) { return false }
+            let m = foundry.isMastered(eq.name)
+            if filter == 1 { return !m }
+            if filter == 2 { return m }
+            return true
+        }
+    }
+
+    var body: some View {
+        let visible = items
+        VStack(alignment: .leading, spacing: 6) {
+            // Category Breakdown Pills
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(categories.dropFirst(), id: \.self) { cat in
+                        let allCat = foundry.catalogue.filter { $0.category == cat }
+                        let doneCat = allCat.filter { foundry.isMastered($0.name) }.count
+                        Button {
+                            category = (category == cat) ? "All" : cat
+                        } label: {
+                            Text("\(cat): \(doneCat)/\(allCat.count)")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(category == cat ? Color.accentColor.opacity(0.4) : Color.white.opacity(0.08)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+
+            HStack {
+                TextField("Search all \(foundry.catalogue.count) Warframes, weapons & companions…", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                Picker("", selection: $filter) {
+                    Text("All (\(foundry.catalogue.count))").tag(0)
+                    Text("Unmastered").tag(1)
+                    Text("Mastered").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 280)
+                if !visible.isEmpty && !query.isEmpty {
+                    Button("Mark Shown Mastered") {
+                        foundry.markBulk(visible.map(\.name), mastered: true)
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 12)
+
+            List(visible) { eq in
+                let isM = foundry.isMastered(eq.name)
+                let pRank = foundry.partialRanks[eq.name]
+                HStack {
+                    Button {
+                        foundry.toggleMastered(eq.name)
+                    } label: {
+                        Image(systemName: isM ? "checkmark.seal.fill" : "circle")
+                            .foregroundStyle(isM ? .yellow : .secondary)
+                    }
+                    .buttonStyle(.plain)
+
+                    Text(eq.name).bold()
+                    if eq.isPrime { Badge("PRIME", .yellow) }
+                    if let pRank, !isM { Badge("RANK \(pRank)/\(eq.maxRank)", .cyan) }
+                    if !eq.usedToCraft.isEmpty && !isM {
+                        Badge("CRAFTS \(eq.usedToCraft.joined(separator: ", "))", .orange)
+                    }
+                    Spacer()
+                    Text("\(eq.category) · MR \(eq.masteryReq) · \(eq.masteryXP.formatted()) XP")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }

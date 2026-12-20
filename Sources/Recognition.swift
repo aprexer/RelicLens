@@ -229,7 +229,15 @@ enum Matcher {
 struct RelicHit: Sendable, Equatable {
     let relicID: String
     let refinement: Refinement?
+    let count: Int              // stack badge (`×13`, `x6`), or 1 when unbadged
     let rect: CGRect
+
+    init(relicID: String, refinement: Refinement?, count: Int = 1, rect: CGRect) {
+        self.relicID = relicID
+        self.refinement = refinement
+        self.count = count
+        self.rect = rect
+    }
 }
 
 /// Finds relic names such as "AXI A1 RELIC [RADIANT]" in text read from the screen.
@@ -324,6 +332,11 @@ enum RelicMatcher {
     }
 
     static func match(lines: [OCRLine], relicIDs: Set<String>) -> [RelicHit] {
+        let countBadges: [(count: Int, rect: CGRect)] = lines.compactMap { l in
+            guard let c = InventoryMatcher.parseCountBadge(l.text) else { return nil }
+            return (c, l.rect)
+        }
+
         var hits: [RelicHit] = []
         for l in lines {
             let toks = tokens(l.text)
@@ -346,8 +359,20 @@ enum RelicMatcher {
                         if let r = refinement(in: tokens(n.text)) { ref = r; break }
                     }
                 }
+                // Pair any `×N` / `xN` stack count badge in the upper-left corner of this relic tile.
+                var stackCount = 1
+                if let badge = countBadges.min(by: {
+                    hypot($0.rect.midX - l.rect.midX, $0.rect.midY - l.rect.minY)
+                        < hypot($1.rect.midX - l.rect.midX, $1.rect.midY - l.rect.minY)
+                }) {
+                    let dx = badge.rect.midX - l.rect.midX
+                    let dy = l.rect.minY - badge.rect.minY
+                    if dx >= -0.085 && dx <= 0.055 && dy >= 0.02 && dy <= 0.17 {
+                        stackCount = badge.count
+                    }
+                }
                 let dup = hits.contains { $0.relicID == id && abs($0.rect.midX - l.rect.midX) < 0.03 && abs($0.rect.midY - l.rect.midY) < 0.03 }
-                if !dup { hits.append(RelicHit(relicID: id, refinement: ref, rect: l.rect)) }
+                if !dup { hits.append(RelicHit(relicID: id, refinement: ref, count: stackCount, rect: l.rect)) }
             }
         }
         return hits
@@ -405,9 +430,155 @@ struct ScannedGridItem: Sendable, Equatable, Identifiable {
     var id: String { "\(name)@\(Int(rect.midX * 1000))x\(Int(rect.midY * 1000))" }
     let name: String
     let count: Int
-    let isMastered: Bool
+    var isMastered: Bool
+    var detectedRank: Int?      // partial rank (1..29 or 30..39) on Profile → Equipment tiles
     let rect: CGRect
     let score: Double
+
+    init(name: String, count: Int, isMastered: Bool, detectedRank: Int? = nil, rect: CGRect, score: Double) {
+        self.name = name
+        self.count = count
+        self.isMastered = isMastered
+        self.detectedRank = detectedRank
+        self.rect = rect
+        self.score = score
+    }
+}
+
+/// Reads Warframe's Show Profile summary header (total Mastery XP, current MR, or XP to next rank).
+struct ProfileHeaderReading: Sendable, Equatable {
+    let masteryRank: Int?
+    let totalMasteryXP: Int?
+    let xpToNextRank: Int?
+}
+
+enum ProfileInspector {
+    /// Extracts total Mastery XP and Mastery Rank from Warframe's `Show Profile` summary screen.
+    static func parseHeader(lines: [OCRLine]) -> ProfileHeaderReading? {
+        var mr: Int?
+        var totalXP: Int?
+        var nextXP: Int?
+
+        let sorted = lines.sorted { $0.rect.minY < $1.rect.minY }
+        for (idx, l) in sorted.enumerated() {
+            let up = l.text.uppercased()
+            if up.contains("TOTAL MASTERY") || up.contains("MASTERY:") {
+                if let n = firstLargeInt(in: up) ?? neighborInt(sorted, around: idx) {
+                    if n >= 2_500 && n <= 10_000_000 { totalXP = n }
+                }
+            } else if up.contains("NEXT RANK") {
+                if let n = firstLargeInt(in: up) ?? neighborInt(sorted, around: idx) {
+                    if n >= 1 && n <= 500_000 { nextXP = n }
+                }
+            } else if up.contains("MASTERY RANK") {
+                let digits = up.replacingOccurrences(of: "MASTERY RANK", with: "")
+                if let n = firstLargeInt(in: digits), (1...60).contains(n) {
+                    mr = n
+                }
+            }
+        }
+        if mr == nil && totalXP == nil && nextXP == nil { return nil }
+        return ProfileHeaderReading(masteryRank: mr, totalMasteryXP: totalXP, xpToNextRank: nextXP)
+    }
+
+    /// On Warframe's `Show Profile → Equipment` grid, mastered items don't print the English word
+    /// "MASTERED" — instead, Warframe draws a bright tile with a laurel-wreath icon (no rank number),
+    /// while in-progress items show a rank number (1–29) and unowned items are dimmed/greyed out.
+    /// This inspects the screenshot's pixel brightness on each matched tile to detect mastered items.
+    static func enrichProfileMastery(items: [ScannedGridItem], lines: [OCRLine], image: CGImage?) -> [ScannedGridItem] {
+        guard !items.isEmpty else { return [] }
+
+        // Collect standalone rank numbers (1..40) from the grid area.
+        let rankBadges: [(rank: Int, rect: CGRect)] = lines.compactMap { l in
+            guard l.rect.minY >= 0.12 && l.rect.minY <= 0.93 else { return nil }
+            let t = l.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard t.count <= 2, let n = Int(t), (1...40).contains(n) else { return nil }
+            return (n, l.rect)
+        }
+
+        // Measure peak brightness of each tile (label + upper-right wreath region) if image is provided.
+        var tileBrightness: [Double] = []
+        if let image {
+            tileBrightness = items.map { peakLuminance(in: image, labelRect: $0.rect) }
+        }
+
+        return items.enumerated().map { idx, item in
+            var copy = item
+            // Check if a rank number (e.g. "18" or "30") sits in the upper area of this tile.
+            if let rb = rankBadges.min(by: {
+                hypot($0.rect.midX - item.rect.midX, $0.rect.midY - item.rect.minY)
+                    < hypot($1.rect.midX - item.rect.midX, $1.rect.midY - item.rect.minY)
+            }) {
+                let dx = rb.rect.midX - item.rect.midX
+                let dy = item.rect.minY - rb.rect.minY
+                if abs(dx) <= 0.075 && dy >= 0.02 && dy <= 0.17 {
+                    copy.detectedRank = rb.rank
+                    if rb.rank >= 30 { copy.isMastered = true }
+                }
+            }
+
+            if !copy.isMastered && copy.detectedRank == nil, idx < tileBrightness.count {
+                // Owned/mastered tiles on Profile -> Equipment render bright white/gold text & wreath
+                // (>= 168/255 peak luminance), whereas unowned/unmastered tiles are dimmed (~90-145).
+                if tileBrightness[idx] >= 168.0 {
+                    copy.isMastered = true
+                }
+            }
+            return copy
+        }
+    }
+
+    private static func peakLuminance(in image: CGImage, labelRect: CGRect) -> Double {
+        // Sample a small 24x24 greyscale patch covering the tile's upper-right wreath + label text.
+        let boxX = max(0, min(0.95, labelRect.midX - 0.045))
+        let boxY = max(0, min(0.95, labelRect.minY - 0.12))
+        let boxW = min(1.0 - boxX, 0.095)
+        let boxH = min(1.0 - boxY, 0.12 + labelRect.height)
+        let pxRect = CGRect(x: boxX * CGFloat(image.width),
+                            y: boxY * CGFloat(image.height),
+                            width: max(4, boxW * CGFloat(image.width)),
+                            height: max(4, boxH * CGFloat(image.height)))
+        guard let cropped = image.cropping(to: pxRect) else { return 0 }
+        let w = 24, h = 24
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                  space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = ctx.data else { return 0 }
+        ctx.interpolationQuality = .low
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let ptr = data.bindMemory(to: UInt8.self, capacity: w * h)
+        var values = [UInt8](repeating: 0, count: w * h)
+        for i in 0..<(w * h) { values[i] = ptr[i] }
+        values.sort()
+        // 96th percentile luminance captures bright white label / wreath pixels without single-pixel noise.
+        let idx = min(values.count - 1, Int(Double(values.count) * 0.96))
+        return Double(values[idx])
+    }
+
+    private static func firstLargeInt(in text: String) -> Int? {
+        let cleaned = text.replacingOccurrences(of: ",", with: "").replacingOccurrences(of: " ", with: "")
+        var cur = ""
+        for ch in cleaned {
+            if ch.isASCII && ch.isNumber {
+                cur.append(ch)
+            } else if !cur.isEmpty {
+                if let n = Int(cur) { return n }
+                cur = ""
+            }
+        }
+        return cur.isEmpty ? nil : Int(cur)
+    }
+
+    private static func neighborInt(_ lines: [OCRLine], around index: Int) -> Int? {
+        let base = lines[index].rect
+        for j in max(0, index - 2)...min(lines.count - 1, index + 2) where j != index {
+            let r = lines[j].rect
+            if abs(r.midX - base.midX) < 0.22 && abs(r.minY - base.minY) < 0.06 {
+                if let n = firstLargeInt(in: lines[j].text) { return n }
+            }
+        }
+        return nil
+    }
 }
 
 enum InventoryMatcher {

@@ -6,6 +6,14 @@ Every change that players or contributors would notice goes here, newest first. 
 
 ## [Unreleased]
 
+## [1.6] - 2026-12-19
+
+### Added
+- **AlecaFrame-style Mastery & Primes hub:** promoted to the top of the control panel with three views:
+  - **Missing Primes:** inline part-by-part `✓ / ✗` checklists for every Prime Warframe, weapon, sentinel and archwing, exact plat cost to finish just the missing pieces, badges when you already own relics that drop a missing part, best missions to farm unvaulted relics, and inline live `warframe.market` sellers with one-click `/w` copy.
+  - **Easiest Mastery Rank-Up Advisor:** ranks every unmastered item in Warframe by an Ease Score (`Ready to Craft`, `Instant Credits`, `Market Blueprint`, `Clan Dojo Lab`, `Easy Prime`, `Boss / Mission Drop`), builds a shortest **"Fastest Path to Next MR"** shopping list, shows step-by-step instructions on how to get each item, and warns when a weapon is needed as a Foundry ingredient for another weapon (`Keep after Rank 30`).
+  - **Hands-free Live Profile & Inventory Scroll Sync:** turn on Live Sync and scroll through **Show Profile → Equipment** or **Inventory → Prime Parts / Void Relics** while an in-game HUD counts captured items automatically (plus WFInfo JSON/list import and manual MR/XP sync).
+
 ## [1.5] - 2026-12-19
 
 ### Added
@@ -70,7 +78,8 @@ Every change that players or contributors would notice goes here, newest first. 
 - Relic browser with plat per crack for each refinement and radshare value.
 - Price check for any prime part or set, with a link to live orders on warframe.market.
 
-[Unreleased]: https://github.com/Aprexer/RelicLens/compare/v1.5...HEAD
+[Unreleased]: https://github.com/Aprexer/RelicLens/compare/v1.6...HEAD
+[1.6]: https://github.com/Aprexer/RelicLens/compare/v1.5...v1.6
 [1.5]: https://github.com/Aprexer/RelicLens/compare/v1.4...v1.5
 [1.4]: https://github.com/Aprexer/RelicLens/compare/v1.3...v1.4
 [1.3]: https://github.com/Aprexer/RelicLens/compare/v1.2...v1.3

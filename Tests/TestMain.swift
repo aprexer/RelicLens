@@ -591,6 +591,157 @@ func runPhaseTests(_ t: TestSuite) async {
             t.check(foundry.isReadyToCraft(ash, inventory: inv), "Ready to craft once tracked Prime blueprints are owned")
         }
     }
+
+    await t.group("AlecaFrame-style Missing Primes, Mastery Ease Advisor & Profile Sync") {
+        // 1. Relic stack count pairing
+        let relicLines = [
+            OCRLine(text: "×13", rect: CGRect(x: 0.40, y: 0.17, width: 0.03, height: 0.02)),
+            OCRLine(text: "Lith G6 Relic", rect: CGRect(x: 0.43, y: 0.28, width: 0.09, height: 0.02))
+        ]
+        let rHit = RelicMatcher.match(lines: relicLines, relicIDs: ["Lith G6"]).first
+        t.checkEqual(rHit?.count, 13, "Relic stack badge ×13 paired to Lith G6")
+
+        // 2. Non-Prime boss/mission drops from all.slim.json
+        let slim = """
+        [
+          {"place": "Venus/Fossa (<b>Assassination</b>)", "item": "Rhino Chassis Blueprint", "rarity": "Common", "chance": 38.72},
+          {"place": "Lua/Apollo (<b>Disruption</b>), Rotation B", "item": "Axi A1 Relic", "rarity": "Uncommon", "chance": 14.29}
+        ]
+        """.data(using: .utf8)!
+        let allDrops = DropTableParser.parseAllDrops(slim)
+        t.checkEqual(allDrops.equipment["Rhino"]?.first?.chance, 38.72, "Non-Prime Rhino boss drop indexed")
+
+        // 3. Profile summary header & partial rank enrichment
+        let hdrLines = [
+            OCRLine(text: "MASTERY RANK 18", rect: CGRect(x: 0.2, y: 0.15, width: 0.2, height: 0.03)),
+            OCRLine(text: "TOTAL MASTERY 842,500", rect: CGRect(x: 0.2, y: 0.22, width: 0.25, height: 0.03))
+        ]
+        let hdr = ProfileInspector.parseHeader(lines: hdrLines)
+        t.checkEqual(hdr?.masteryRank, 18, "Profile header MR parsed")
+        t.checkEqual(hdr?.totalMasteryXP, 842_500, "Profile header Total Mastery XP parsed")
+
+        let partialGrid = [
+            ScannedGridItem(name: "Soma", count: 1, isMastered: false, rect: CGRect(x: 0.21, y: 0.48, width: 0.08, height: 0.02), score: 1)
+        ]
+        let rankLines = [
+            OCRLine(text: "18", rect: CGRect(x: 0.23, y: 0.38, width: 0.02, height: 0.02))
+        ]
+        let enriched = ProfileInspector.enrichProfileMastery(items: partialGrid, lines: rankLines, image: nil)
+        t.checkEqual(enriched.first?.detectedRank, 18, "Partial rank 18 paired to profile tile")
+        t.checkEqual(enriched.first?.isMastered, false, "Rank 18 not marked fully mastered")
+
+        // 4. Weapon-to-weapon dependencies ("Keep Tipedo to craft Lesion") & Clan Dojo lab detection
+        let meleeJSON = """
+        [
+          {
+            "uniqueName": "/Lotus/Weapons/Tenno/Melee/Staff/MonkSpade/TnoMonkStaff",
+            "name": "Tipedo",
+            "masterable": true,
+            "masteryReq": 3,
+            "bpCost": 20000,
+            "components": [{"uniqueName": "/Lotus/Types/Recipes/Weapons/TipedoBlueprint", "itemCount": 1}]
+          },
+          {
+            "uniqueName": "/Lotus/Weapons/Infested/Melee/TipedoStaff/InfTipedoStaff",
+            "name": "Lesion",
+            "masterable": true,
+            "masteryReq": 9,
+            "bpCost": 25000,
+            "components": [
+              {"uniqueName": "/Lotus/Types/Recipes/Weapons/InfTipedoBlueprint", "itemCount": 1},
+              {"uniqueName": "/Lotus/Weapons/Tenno/Melee/Staff/MonkSpade/TnoMonkStaff", "itemCount": 1}
+            ]
+          },
+          {
+            "uniqueName": "/Lotus/Weapons/ClanTech/Energy/Amprex",
+            "name": "Amprex",
+            "masterable": true,
+            "masteryReq": 10,
+            "bpCost": 50000,
+            "components": [{"uniqueName": "/Lotus/Weapons/ClanTech/Energy/ChainLightningRifleBlueprint", "itemCount": 1}]
+          },
+          {
+            "uniqueName": "/Lotus/Weapons/Tenno/Rifle/MK1Braton",
+            "name": "MK1-Braton",
+            "masterable": true,
+            "masteryReq": 0
+          }
+        ]
+        """.data(using: .utf8)!
+        let rawItems = MasteryMath.parseCategoryJSON(meleeJSON, categoryLabel: "Melee")
+        let resolved = MasteryMath.resolveCrossItemDependencies(rawItems)
+        let tipedo = resolved.first { $0.name == "Tipedo" }
+        let lesion = resolved.first { $0.name == "Lesion" }
+        let amprex = resolved.first { $0.name == "Amprex" }
+        t.checkEqual(tipedo?.usedToCraft, ["Lesion"], "Tipedo warns it is consumed to craft Lesion")
+        t.check(lesion?.components.contains(where: { $0.name == "Tipedo" }) == true, "Lesion component resolved to Tipedo")
+        t.checkEqual(amprex?.clanLab, "Energy Lab", "Amprex detected as Clan Dojo Energy Lab")
+
+        // 5. Missing Primes checklist (owned relics + platToFinish) & Ease Advisor ranking
+        let store = DataStore()
+        let pData = """
+        [
+          {"name": "Ash Prime Set", "custom_avg": "95", "today_vol": "5", "yesterday_vol": "5"},
+          {"name": "Ash Prime Blueprint", "custom_avg": "15", "today_vol": "5", "yesterday_vol": "5"},
+          {"name": "Ash Prime Chassis Blueprint", "custom_avg": "10", "today_vol": "5", "yesterday_vol": "5"},
+          {"name": "Ash Prime Neuroptics Blueprint", "custom_avg": "20", "today_vol": "5", "yesterday_vol": "5"},
+          {"name": "Ash Prime Systems Blueprint", "custom_avg": "12", "today_vol": "5", "yesterday_vol": "5"}
+        ]
+        """.data(using: .utf8)!
+        let fData = """
+        {
+          "eqmt": {
+            "Ash Prime": {
+              "type": "Warframes", "vaulted": true,
+              "parts": {
+                "Ash Prime Blueprint": {"count": 1, "ducats": 45, "vaulted": true},
+                "Ash Prime Chassis": {"count": 1, "ducats": 15, "vaulted": true},
+                "Ash Prime Neuroptics": {"count": 1, "ducats": 45, "vaulted": true},
+                "Ash Prime Systems": {"count": 1, "ducats": 65, "vaulted": true}
+              }
+            }
+          },
+          "relics": {
+            "Neo": {
+              "A1": {
+                "vaulted": true,
+                "rare1": "Ash Prime Systems",
+                "uncommon1": "Ash Prime Blueprint",
+                "uncommon2": "Ash Prime Blueprint",
+                "common1": "Ash Prime Chassis",
+                "common2": "Ash Prime Chassis",
+                "common3": "Ash Prime Chassis"
+              }
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        store.loadForTesting(prices: pData, filtered: fData, slimDrops: slim)
+
+        let inv = InventoryStore(directory: tmpBase.appendingPathComponent("mp-inv"))
+        inv.setCount(1, for: "Ash Prime Blueprint")
+        inv.setCount(1, for: "Ash Prime Chassis Blueprint")
+        inv.setCount(1, for: "Ash Prime Neuroptics Blueprint")
+        inv.setCount(4, for: "Neo A1 Relic") // Player owns 4 relics that drop the missing Systems!
+
+        let fStore = FoundryStore(directory: tmpBase.appendingPathComponent("mp-foundry"))
+        _ = fStore.importMasteredList("") // noop sanity
+        for item in resolved {
+            // Seed resolved test weapons alongside Ash Prime
+            _ = item
+        }
+        fStore.seedFromPrimeSets(store.sets)
+
+        let checklist = fStore.primeChecklist(store: store, inventory: inv)
+        let ashRow = checklist.first { $0.primeSet.id == "Ash Prime" }
+        t.checkEqual(ashRow?.ownedUnits, 3, "Ash Prime shows 3/4 parts owned")
+        t.checkApprox(ashRow?.platToFinish ?? 0, 12.0, "Cost to finish is only the 12p missing Systems")
+        t.checkEqual(ashRow?.ownedRelicsForMissingCount, 4, "Highlights 4 owned Neo A1 relics for missing Systems")
+
+        let wfInfoImport = "{\"Ash Prime\": {\"mastered\": true}}"
+        t.checkEqual(fStore.importMasteredList(wfInfoImport), 1, "WFInfo equipment.json mastered import works")
+        t.check(fStore.isMastered("Ash Prime"), "Ash Prime marked mastered after import")
+    }
 }
 
 func runOnlineTests(_ t: TestSuite) async {

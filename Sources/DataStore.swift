@@ -254,35 +254,75 @@ private func num(_ v: Any?) -> Double? {
 enum DropTableParser {
     private static let refinementSuffixes = ["Intact", "Exceptional", "Flawless", "Radiant"]
 
+    private static let equipmentDropSuffixes = [
+        " Blueprint", " Chassis", " Neuroptics", " Systems", " Barrel", " Receiver",
+        " Stock", " Blade", " Hilt", " Handle", " Gauntlet", " Link", " String",
+        " Grip", " Upper Limb", " Lower Limb", " Pouch", " Stars", " Carapace",
+        " Cerebrum", " Harness", " Wings", " Cortex", " Guard", " Boot", " Disc"
+    ]
+
     /// Parses WFCD's `all.slim.json` (`[{place, item, rarity, chance}]`) into farm locations
     /// keyed by relic ID (e.g. `"Lith S18"` or `"Requiem Eterna"`).
     static func parseSlimJSON(_ data: Data) -> [String: [FarmSource]] {
+        parseAllDrops(data).relics
+    }
+
+    /// Parses both relic farm locations and non-Prime Warframe/Weapon part mission drops
+    /// from WFCD's `all.slim.json` in a single pass.
+    static func parseAllDrops(_ data: Data) -> (relics: [String: [FarmSource]], equipment: [String: [FarmSource]]) {
         guard let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
-            return [:]
+            return ([:], [:])
         }
-        var grouped: [String: Set<FarmSource>] = [:]
+        var relicGrouped: [String: Set<FarmSource>] = [:]
+        var equipGrouped: [String: Set<FarmSource>] = [:]
+
         for entry in arr {
-            guard let item = entry["item"] as? String, item.contains("Relic"),
+            guard let item = entry["item"] as? String,
                   let rawPlace = entry["place"] as? String else { continue }
             let chance = num(entry["chance"]) ?? 0
             guard chance > 0 else { continue }
             let rarity = (entry["rarity"] as? String) ?? "Common"
-
-            let (relicID, ref) = parseRelicItemName(item)
-            guard !relicID.isEmpty else { continue }
             let cleanPlace = stripHTML(rawPlace)
-            let src = FarmSource(place: cleanPlace, rarity: rarity, chance: chance, refinement: ref)
-            grouped[relicID, default: []].insert(src)
-        }
 
-        var result: [String: [FarmSource]] = [:]
-        for (k, set) in grouped {
-            result[k] = set.sorted {
-                if abs($0.chance - $1.chance) > 0.001 { return $0.chance > $1.chance }
-                return $0.place < $1.place
+            if item.contains("Relic") {
+                let (relicID, ref) = parseRelicItemName(item)
+                guard !relicID.isEmpty else { continue }
+                let src = FarmSource(place: cleanPlace, rarity: rarity, chance: chance, refinement: ref)
+                relicGrouped[relicID, default: []].insert(src)
+            } else if !item.contains("Prime"),
+                      equipmentDropSuffixes.contains(where: { item.hasSuffix($0) }) {
+                let src = FarmSource(place: "\(item): \(cleanPlace)", rarity: rarity, chance: chance, refinement: nil)
+                let owner = ownerEquipmentName(fromDropItem: item)
+                if !owner.isEmpty {
+                    equipGrouped[owner, default: []].insert(src)
+                }
             }
         }
-        return result
+
+        func sortMap(_ m: [String: Set<FarmSource>]) -> [String: [FarmSource]] {
+            var res: [String: [FarmSource]] = [:]
+            for (k, set) in m {
+                res[k] = Array(set.sorted {
+                    if abs($0.chance - $1.chance) > 0.001 { return $0.chance > $1.chance }
+                    return $0.place < $1.place
+                }.prefix(16))
+            }
+            return res
+        }
+
+        return (sortMap(relicGrouped), sortMap(equipGrouped))
+    }
+
+    static func ownerEquipmentName(fromDropItem item: String) -> String {
+        var s = item.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasSuffix(" Blueprint") {
+            s = String(s.dropLast(" Blueprint".count))
+        }
+        for suffix in equipmentDropSuffixes where suffix != " Blueprint" && s.hasSuffix(suffix) {
+            s = String(s.dropLast(suffix.count))
+            break
+        }
+        return s.trimmingCharacters(in: .whitespaces)
     }
 
     static func parseRelicItemName(_ item: String) -> (relicID: String, refinement: String?) {
@@ -331,6 +371,7 @@ final class DataStore: ObservableObject {
     @Published private(set) var relicByID: [String: Relic] = [:]
     @Published private(set) var sets: [PrimeSet] = []
     @Published private(set) var relicDrops: [String: [FarmSource]] = [:]
+    @Published private(set) var equipmentDrops: [String: [FarmSource]] = [:]
     @Published private(set) var statusText = "Prices: loading…"
     @Published private(set) var dropsStatusText = "Drop tables: loading…"
 
@@ -376,6 +417,11 @@ final class DataStore: ObservableObject {
            let parsed = try? JSONDecoder().decode([String: [FarmSource]].self, from: dd) {
             relicDrops = parsed
             dropsStatusText = "Drop tables: \(parsed.count) relics (cached)"
+        }
+        let cachedEquipDrops = cacheDir.appendingPathComponent("equipment_drops_parsed.json")
+        if let ed = try? Data(contentsOf: cachedEquipDrops),
+           let parsedEq = try? JSONDecoder().decode([String: [FarmSource]].self, from: ed) {
+            equipmentDrops = parsedEq
         }
         let savedLang = GameLanguage(rawValue: UserDefaults.standard.string(forKey: "gameLanguage") ?? "en") ?? .en
         if savedLang != .en {
@@ -424,29 +470,34 @@ final class DataStore: ObservableObject {
     func refreshDropTables() async {
         let hashFile = cacheDir.appendingPathComponent("relic_drops_hash.txt")
         let parsedFile = cacheDir.appendingPathComponent("relic_drops_parsed.json")
+        let equipParsedFile = cacheDir.appendingPathComponent("equipment_drops_parsed.json")
         do {
             let (infoData, _) = try await URLSession.shared.data(for: makeRequest(dropsInfoURL))
             let remoteHash = ((try? JSONSerialization.jsonObject(with: infoData)) as? [String: Any])?["hash"] as? String
             let localHash = (try? String(contentsOf: hashFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let remoteHash, remoteHash == localHash, !relicDrops.isEmpty {
+            if let remoteHash, remoteHash == localHash, !relicDrops.isEmpty, !equipmentDrops.isEmpty {
                 dropsStatusText = "Drop tables: \(relicDrops.count) relics (up to date)"
                 return
             }
             let slimURL = dropsSlimURL
             let req = makeRequest(slimURL)
             let (slimData, _) = try await URLSession.shared.data(for: req)
-            let parsed = await Task.detached(priority: .utility) {
-                DropTableParser.parseSlimJSON(slimData)
+            let both = await Task.detached(priority: .utility) {
+                DropTableParser.parseAllDrops(slimData)
             }.value
-            guard !parsed.isEmpty else { return }
-            relicDrops = parsed
-            if let encoded = try? JSONEncoder().encode(parsed) {
+            guard !both.relics.isEmpty else { return }
+            relicDrops = both.relics
+            equipmentDrops = both.equipment
+            if let encoded = try? JSONEncoder().encode(both.relics) {
                 try? encoded.write(to: parsedFile, options: .atomic)
+            }
+            if let eqEncoded = try? JSONEncoder().encode(both.equipment) {
+                try? eqEncoded.write(to: equipParsedFile, options: .atomic)
             }
             if let remoteHash {
                 try? remoteHash.write(to: hashFile, atomically: true, encoding: .utf8)
             }
-            dropsStatusText = "Drop tables: \(parsed.count) relics (updated)"
+            dropsStatusText = "Drop tables: \(both.relics.count) relics (updated)"
         } catch {
             if relicDrops.isEmpty {
                 dropsStatusText = "Drop tables: couldn't download"
@@ -500,7 +551,9 @@ final class DataStore: ObservableObject {
     func loadForTesting(prices pd: Data, filtered fd: Data, slimDrops: Data? = nil) {
         apply(prices: pd, filtered: fd, source: "test")
         if let slimDrops {
-            relicDrops = DropTableParser.parseSlimJSON(slimDrops)
+            let both = DropTableParser.parseAllDrops(slimDrops)
+            relicDrops = both.relics
+            equipmentDrops = both.equipment
         }
     }
 

@@ -14,7 +14,7 @@ let aboveFullscreenLevel = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()
 final class OverlayController {
     static let shared = OverlayController()
 
-    enum Mode { case none, rewards, relics, riven, message }
+    enum Mode { case none, rewards, relics, riven, syncHUD, message }
 
     private var panel: NSPanel?
     private var host: NSHostingView<AnyView>?
@@ -48,6 +48,16 @@ final class OverlayController {
         let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let rect = NSRect(x: screen.midX - 300, y: screen.maxY - 130, width: 600, height: 74)
         present(AnyView(MessageView(text: text)), in: rect, seconds: seconds, mode: .message)
+    }
+
+    func showSyncHUD(_ text: String) {
+        let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let rect = NSRect(x: screen.midX - 340, y: screen.maxY - 88, width: 680, height: 54)
+        present(AnyView(SyncHUDView(text: text)), in: rect, seconds: nil, mode: .syncHUD)
+    }
+
+    func hideSyncHUD() {
+        if mode == .syncHUD { hide() }
     }
 
     func hide() {
@@ -488,5 +498,24 @@ struct MessageView: View {
             .padding(.vertical, 12)
             .background(Capsule().fill(Color.black.opacity(0.84)))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct SyncHUDView: View {
+    let text: String
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle().fill(Color.green).frame(width: 9, height: 9)
+            Text(text)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Capsule().fill(Color.black.opacity(0.88)))
+        .overlay(Capsule().stroke(Color.green.opacity(0.75), lineWidth: 1.5))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

@@ -4,7 +4,7 @@
 
 It's built for people playing the Windows version of Warframe on a Mac through CrossOver. Overwolf (and with it AlecaFrame) doesn't run on macOS, and WFInfo is Windows-only, so Mac players have had nothing like them. RelicLens fills that gap with a native Mac app.
 
-> **Status: early release (v1.5).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
+> **Status: early release (v1.6).** Everything builds and runs, but screen recognition hasn't yet been tested across many screen sizes and UI scales. If it misreads something, please [open an issue](../../issues) and attach the files from the *Last scan* tab.
 
 ---
 
@@ -70,21 +70,24 @@ It triggers automatically when the reward screen opens. You can also press **Con
 - View, post, edit, hide or delete listings with prices suggested from live top orders.
 - Track **Trades & Stats**: local trade history, opt-in local trade screenshots, user-confirmed listing updates after a sale, Credits & Platinum counter history, and free profit analytics.
 
-### Rivens, Foundry & Mastery
+### Rivens, Mastery & Missing Primes
+- **Mastery & Primes (AlecaFrame-style progress hub)**:
+  - **Hands-free Live Scroll Sync**: toggle Live Sync on and scroll through **Show Profile → Equipment** or **Inventory → Prime Parts / Void Relics** while an in-game HUD counts captured items automatically.
+  - **Missing Primes**: inline `✓ / ✗` part pills for every Prime item, exact plat cost to finish only your missing parts, green badges when you already own relics that drop a missing part, best missions to farm unvaulted relics, and inline live `warframe.market` sellers with one-click `/w` copy.
+  - **Easiest Mastery Rank-Up Advisor**: builds a shortest **Fastest Path to Next MR** shopping list, ranks every unmastered item by Ease Score (`Ready to Craft`, `Instant Credits` pre-built market weapons, `Market Blueprints`, `Clan Dojo Labs`, `Easy Primes`, `Boss / Mission Drops`), gives step-by-step instructions on how to get each item, and warns when a weapon is needed to craft another weapon (`Keep after Rank 30`).
 - **Rivens**: press **Control-Option-R** on a Riven card or Riven Reroll screen (or pick stats manually) to grade rolls (`S`–`D`), compare old vs new rerolls, check live similar `warframe.market` buyouts, and set **Riven Sniper** notifications.
-- **Foundry & Mastery**: browse masterable Warframes, weapons and companions, scan **Profile → Equipment** pages with OCR, track Mastery Rank XP, and check crafting trees against your scanned inventory.
 
 ### Control panel
 Press **Control-Option-O** to show or hide the RelicLens panel. It floats above the game, even in fullscreen, so you can change settings in the middle of a session. You can also minimize it to the Dock; Control-Option-O brings it back. Its tabs:
 
 - **Overlay**: relic picker & Ducat mode, picked-reward tracking, trade detection, game language (12 languages), and status
+- **Mastery & Primes**: Missing Primes checklist, Easiest Mastery Rank-Up advisor, Whole Profile tracker, and Live Scroll Sync
 - **Relics**: relic browser and where-to-farm drop tables
 - **Prices**: price check, live warframe.market top orders, and macOS price alerts
 - **Inventory & Sets**: page-by-page Prime inventory scanner, fissure pick log, and Set Manager
 - **Market**: warframe.market Keychain sign-in and listing manager
 - **Trades & Stats**: sale confirmations, trade log, currency chart, and free analytics
 - **Rivens**: riven grader, reroll comparison, live buyouts, and Riven Sniper
-- **Foundry & Mastery**: crafting trees and Profile Mastery tracker
 - **Last scan**: what was read from the screen last time, for troubleshooting
 - **About**: fair-play summary and updates
 

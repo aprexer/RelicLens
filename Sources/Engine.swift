@@ -129,9 +129,20 @@ enum Hotkey {
     }
 }
 
+enum LiveSyncMode: Equatable {
+    case off
+    /// Auto-detects bright/mastered tiles and partial ranks (1–29) on Show Profile → Equipment,
+    /// plus Total Mastery XP from the Show Profile summary screen.
+    case profileAuto
+    /// Theme-proof fast sweep: marks every equipment name visible on screen as Mastered
+    /// (use while Show Profile → Equipment is sorted by Progress, scrolling down to your last mastered row).
+    case profileAllVisible
+    /// Hands-free Prime Parts & Relics inventory sync as you scroll Equipment → Inventory → Prime Parts.
+    case inventoryParts
+}
+
 /// While the relic selection / Void Relics screen is open, keeps the relic labels up to date
-/// (including when you scroll). It only looks when Warframe is the app in front, skips work
-/// when the picture hasn't changed, and uses a quick low-cost read before doing a full read.
+/// (including when you scroll), and drives hands-free Live Profile / Inventory Scroll Sync.
 @MainActor
 final class LiveScanner {
     static let shared = LiveScanner()
@@ -146,7 +157,8 @@ final class LiveScanner {
         loop = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
-                let s = Engine.shared.liveInterval
+                let syncOn = Engine.shared.liveSyncMode != .off
+                let s = syncOn ? 1.1 : Engine.shared.liveInterval
                 try? await Task.sleep(nanoseconds: UInt64(max(0.8, s) * 1_000_000_000))
             }
         }
@@ -164,6 +176,18 @@ final class LiveScanner {
 
     private func tick() async {
         let e = Engine.shared
+        let syncMode = e.liveSyncMode
+
+        if syncMode != .off {
+            guard !e.isScanning, Engine.isWarframeFrontmost() else { return }
+            guard let cap = try? await Capturer.capture(windowOnly: true) else { return }
+            let thumb = Thumb.make(cap.image)
+            if !lastThumb.isEmpty && Thumb.diff(thumb, lastThumb) < 1.6 { return }
+            lastThumb = thumb
+            await runLiveSyncTick(mode: syncMode, cap: cap)
+            return
+        }
+
         guard (e.liveRelics || e.detectTrades), !e.isScanning, Engine.isWarframeFrontmost() else {
             if active { clear() }
             return
@@ -218,11 +242,88 @@ final class LiveScanner {
             if active { clear() }
             return
         }
+
+        // Passively record owned Void Relic counts from the left grid (`midX < 0.62`) so Missing Primes
+        // always knows which relics you already own!
+        let leftRelics = result.hits.filter { $0.rect.midX < 0.62 }
+        if leftRelics.count >= 2 {
+            var relicCounts: [String: Int] = [:]
+            for h in leftRelics {
+                relicCounts["\(h.relicID) Relic", default: 0] += max(1, h.count)
+            }
+            for (rName, c) in relicCounts {
+                InventoryStore.shared.setCount(c, for: rName)
+            }
+        }
+
         let (grid, selected) = store.layout(hits: result.hits, mode: e.pickMode, protectVaulted: e.protectVaulted)
         if OverlayController.shared.mode == .rewards { return }
         OverlayController.shared.showRelics(grid: grid, selected: selected, frame: cap.frame,
                                             showDetail: e.showDetailCard, seconds: nil)
         active = true
+    }
+
+    private func runLiveSyncTick(mode: LiveSyncMode, cap: CaptureResult) async {
+        let e = Engine.shared
+        let langs = e.gameLanguage.visionCodes
+        let img = cap.image
+
+        switch mode {
+        case .off:
+            return
+        case .profileAuto, .profileAllVisible:
+            let foundry = FoundryStore.shared
+            if foundry.catalogue.isEmpty {
+                foundry.seedFromPrimeSets(DataStore.shared.sets)
+            }
+            let idx = foundry.equipmentIndex
+            let markAll = (mode == .profileAllVisible)
+            let parsed = await Task.detached(priority: .userInitiated) { () -> (lines: [OCRLine], items: [ScannedGridItem], header: ProfileHeaderReading?) in
+                guard let lines = try? OCR.recognize(img, customWords: [], fullScreen: true, fast: false, maxWidth: 2600, languages: langs) else {
+                    return ([], [], nil)
+                }
+                let header = ProfileInspector.parseHeader(lines: lines)
+                let rawGrid = InventoryMatcher.matchGrid(lines: lines, index: idx)
+                let enriched = ProfileInspector.enrichProfileMastery(items: rawGrid, lines: lines, image: img)
+                return (lines, enriched, header)
+            }.value
+
+            if let h = parsed.header {
+                foundry.applyProfileHeader(h)
+            }
+            let newlyAdded = foundry.applyProfileScan(parsed.items, markAllVisibleAsMastered: markAll)
+            let prog = foundry.progress(using: DataStore.shared)
+            let msg = "LIVE PROFILE SYNC: \(prog.masteredCount) Mastered (\(prog.rankLabel)) · saw \(parsed.items.count) tiles (+\(newlyAdded) new) — scroll in Warframe"
+            e.liveSyncStatus = msg
+            OverlayController.shared.showSyncHUD(msg)
+
+        case .inventoryParts:
+            let store = DataStore.shared
+            let idx = store.fullGridIndex
+            let words = store.customWords + RelicMatcher.eraWords
+            let relicIDs = Set(store.relicByID.keys)
+            let parsed = await Task.detached(priority: .userInitiated) { () -> (items: [ScannedGridItem], relics: [RelicHit]) in
+                guard let lines = try? OCR.recognize(img, customWords: words, fullScreen: true, fast: false, maxWidth: 2600, languages: langs) else {
+                    return ([], [])
+                }
+                let grid = InventoryMatcher.matchGrid(lines: lines, index: idx)
+                let rels = RelicMatcher.match(lines: lines, relicIDs: relicIDs).filter { $0.rect.midX < 0.62 }
+                return (grid, rels)
+            }.value
+
+            if !parsed.items.isEmpty {
+                InventoryStore.shared.applyScannedPage(parsed.items, replaceExisting: false)
+            }
+            if parsed.relics.count >= 2 {
+                var relicCounts: [String: Int] = [:]
+                for h in parsed.relics { relicCounts["\(h.relicID) Relic", default: 0] += max(1, h.count) }
+                for (n, c) in relicCounts { InventoryStore.shared.setCount(c, for: n) }
+            }
+            let totals = InventoryStore.shared.totals(using: store)
+            let msg = "LIVE INVENTORY SYNC: \(totals.distinctItems) items (~\(fmtPlat(totals.totalPlat))) · saw \(parsed.items.count + parsed.relics.count) tiles — scroll in Warframe"
+            e.liveSyncStatus = msg
+            OverlayController.shared.showSyncHUD(msg)
+        }
     }
 }
 
@@ -293,6 +394,18 @@ final class Engine: ObservableObject {
     @Published var lastScanSummary: String?
     @Published var lastScanInfo = "No scans yet"
     @Published var hasScreenAccess = CGPreflightScreenCaptureAccess()
+    @Published var liveSyncMode: LiveSyncMode = .off {
+        didSet {
+            LiveScanner.shared.refresh()
+            if liveSyncMode == .off {
+                liveSyncStatus = ""
+                OverlayController.shared.hideSyncHUD()
+            } else {
+                OverlayController.shared.showSyncHUD("Live Sync ready — bring Warframe to the front and scroll slowly")
+            }
+        }
+    }
+    @Published var liveSyncStatus: String = ""
 
     private(set) var isScanning = false
     private var watcher: LogWatcher?
@@ -516,13 +629,19 @@ final class Engine: ObservableObject {
                 let idx = foundry.equipmentIndex
                 let langs = self.gameLanguage.visionCodes
                 let img = cap.image
-                let (lines, scanned) = try await Task.detached(priority: .userInitiated) {
+                let (lines, scanned, header) = try await Task.detached(priority: .userInitiated) {
                     let lines = try OCR.recognize(img, customWords: [], fullScreen: true, languages: langs)
-                    return (lines, InventoryMatcher.matchGrid(lines: lines, index: idx))
+                    let hdr = ProfileInspector.parseHeader(lines: lines)
+                    let raw = InventoryMatcher.matchGrid(lines: lines, index: idx)
+                    let enriched = ProfileInspector.enrichProfileMastery(items: raw, lines: lines, image: img)
+                    return (lines, enriched, hdr)
                 }.value
                 recordDebug(lines: lines, cap: cap, label: "\(scanned.count) profile tiles")
+                if let header {
+                    foundry.applyProfileHeader(header)
+                }
                 let added = foundry.applyProfileScan(scanned, markAllVisibleAsMastered: markAllVisible)
-                OverlayController.shared.showMessage("RelicLens: saw \(scanned.count) equipment tiles (\(added) newly marked mastered)", seconds: 4)
+                OverlayController.shared.showMessage("RelicLens: saw \(scanned.count) equipment tiles (+\(added) newly marked mastered)", seconds: 4)
             } catch {
                 hasScreenAccess = CGPreflightScreenCaptureAccess()
                 OverlayController.shared.showMessage("RelicLens couldn't scan profile: \(error.localizedDescription)", seconds: 4)

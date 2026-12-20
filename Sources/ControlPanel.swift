@@ -79,13 +79,13 @@ final class PanelState: ObservableObject {
 
 enum PanelTab: String, CaseIterable, Identifiable {
     case overlay = "Overlay"
+    case foundry = "Mastery & Primes"
     case relics = "Relics"
     case prices = "Prices"
     case inventory = "Inventory & Sets"
     case market = "Market"
     case trades = "Trades & Stats"
     case rivens = "Rivens"
-    case foundry = "Foundry & Mastery"
     case scan = "Last scan"
     case about = "About"
 
@@ -93,13 +93,13 @@ enum PanelTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .overlay: return "slider.horizontal.3"
+        case .foundry: return "crown"
         case .relics: return "diamond"
         case .prices: return "chart.line.uptrend.xyaxis"
         case .inventory: return "shippingbox"
         case .market: return "cart"
         case .trades: return "arrow.left.arrow.right"
         case .rivens: return "sparkles"
-        case .foundry: return "hammer"
         case .scan: return "viewfinder"
         case .about: return "info.circle"
         }
