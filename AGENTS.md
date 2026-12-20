@@ -4,7 +4,7 @@ This file is the shared rulebook for **every contributor**: AI coding agents (Cl
 
 ## What RelicLens is
 
-A free, open-source (GPL-3.0) macOS menu-bar app that gives Warframe players on Mac, who run the Windows game through CrossOver, the relic and trading tools Windows players get from AlecaFrame and WFInfo. Maintainer: **Aprexer** (`github.com/Aprexer/RelicLens`).
+A free, open-source (GPL-3.0) macOS menu-bar app that gives Warframe players on Mac, who run the Windows game through CrossOver, the relic and trading tools Windows players get from AlecaFrame and WFInfo. Maintainer: **aprexer** (`github.com/aprexer/RelicLens`).
 
 **The goal:** the most complete free tool for Warframe players on Mac, without ever putting a player's account at risk.
 
@@ -79,6 +79,10 @@ If you can't run macOS tools at all (for example, a Linux sandbox), say so in th
 
 Running `./build.command` replaces the app and restarts it. Don't run it while someone is mid-test unless they asked you to.
 
+**Clean up older and duplicate `.app` bundles.** macOS Spotlight and the Applications launcher index every `RelicLens.app` on disk, so stale or duplicate copies pile up as duplicate icons. Whenever you build, package, or test on the maintainer's Mac:
+- Keep only **one** active `RelicLens.app` (the repo copy when building from source, or the `/Applications` copy for downloaded installs).
+- Remove any older or duplicate `RelicLens*.app` bundles you created in `/Applications`, `~/Applications`, `dist/RelicLens.app` (once `RelicLens.dmg` and `RelicLens.zip` are built), and `/tmp` or scratch folders.
+
 ## 5. Definition of done (every pull request)
 
 - [ ] Follows the fair-play rules (section 1).
@@ -109,7 +113,7 @@ Running `./build.command` replaces the app and restarts it. Don't run it while s
 
 - Commit messages: a short imperative summary line, then why. One logical change per commit.
 - **Credit AI assistance** with a trailer naming the agent and model, for example `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` or `Assisted-by: Codex (gpt-5)`.
-- Commit under your own identity. On the maintainer's machine, the repo is set to `Aprexer <Aprexer@users.noreply.github.com>`. Don't change it.
+- Commit under your own identity. On the maintainer's machine, the repo is set to `aprexer <aprexer@users.noreply.github.com>`. Don't change it.
 - Open PRs against `main` using the template. Keep them small enough to review in one sitting.
 
 ## 8. Handoffs
@@ -136,7 +140,7 @@ If you stop halfway, push your branch, leave the draft PR open, and say exactly 
 1. Bump `CFBundleShortVersionString` (`X.Y`) and `CFBundleVersion` (+1) in `Info.plist`.
 2. Move `CHANGELOG.md`'s `Unreleased` items under a new `[X.Y] - YYYY-MM-DD` heading and update the compare links at the bottom.
 3. Commit, push `main`, then tag `vX.Y` with the same number and push the tag.
-4. Run `./package.command`, then publish a GitHub Release from the tag with `dist/RelicLens.dmg` **and** `dist/RelicLens.zip` attached and player-facing notes, for example `gh release create vX.Y --verify-tag --notes-file notes.md dist/RelicLens.dmg dist/RelicLens.zip`.
+4. Run `./package.command`, then publish a GitHub Release from the tag with `dist/RelicLens.dmg` **and** `dist/RelicLens.zip` attached and player-facing notes, for example `gh release create vX.Y --verify-tag --notes-file notes.md dist/RelicLens.dmg dist/RelicLens.zip`. Make sure no duplicate `RelicLens.app` bundles remain in `dist/`, `/Applications`, `~/Applications`, or temp folders.
 5. Update `docs/HANDOFF.md` (release table and session log).
 
 The updater only offers published releases that aren't drafts or pre-releases. It refuses any release whose `Info.plist` version doesn't match its tag. Downloaded-app users can only update to releases that include `RelicLens.zip`. A pushed tag alone ships nothing.
@@ -158,6 +162,7 @@ Public builds are signed ad-hoc, so no personal certificate name ends up in them
 | `Trades.swift` | Local trade history (`TradeStore`), opt-in local trade proof PNGs with auto-expiry, user-confirmed listing update queue, currency counter history, and free trading analytics. |
 | `Rivens.swift` | `warframe.market` riven weapon/attribute catalogues (`RivenStore`), stat roll grading (`RivenGrader`), old-vs-new reroll comparison, live similar auction valuation, and Riven Sniper notifications. |
 | `Foundry.swift` | Phase 6 Foundry helper, crafting trees and Profile-scan Mastery helper (`FoundryStore`, `MasteryMath`), backed by WFCD's public `warframe-items` feeds. |
+| `RelicPlanner.swift` | Relic Planner maths for the Relics tab: squad-size value, "at least one" odds, upgrade value per Void Trace, sorts and filters (D-014). |
 | `Overlay.swift` | Click-through overlay panel: reward cards (plat & ducat modes, owned/set tags), relic badges, relic odds + where-to-farm card, riven grade/reroll card, messages. |
 | `Views.swift` | Menu bar content, Relics browser (ducat sorts + where-to-farm), Prices browser (live top orders + price alerts), and Last scan view. |
 | `FeatureViews.swift` | Control panel views for Inventory & Sets, Market Account, Trades & Stats, Rivens, and Foundry & Mastery. |
@@ -173,7 +178,7 @@ Other files: `build.command` (dev build), `test.command` (offline test suite), `
   - `https://api.warframestat.us/wfinfo/prices`: an array of `{name, yesterday_vol, today_vol, custom_avg}`, with values as strings.
   - `https://api.warframestat.us/wfinfo/filtered_items`: `{relics: {Era: {Code: {vaulted, rare1, uncommon1, uncommon2, common1..3}}}, eqmt: {Set: {type, vaulted, parts: {Part: {count, ducats, vaulted}}}}, ignored_items}`.
   - Naming quirk: Warframe parts named "Systems", "Chassis" and "Neuroptics" (and Archwing "Systems", "Harness" and "Wings") are priced and shown in-game with " Blueprint" appended. `DataStore.canonical()` handles this.
-- **Updates:** `https://api.github.com/repos/Aprexer/RelicLens/releases/latest`, plus that release's `RelicLens.zip` or source tarball.
+- **Updates:** `https://api.github.com/repos/aprexer/RelicLens/releases/latest`, plus that release's `RelicLens.zip` or source tarball.
 - **Relic drop chance per item:** Intact 25.33/11/2 %, Exceptional 23.33/13/4 %, Flawless 20/17/6 %, Radiant 16.67/20/10 % (common/uncommon/rare).
 - **Relic screen OCR** (verified on a real screenshot): names render as "Lith K12 Relic" under each tile. The grid is on the left (x < 0.62 of the window) and the selected relic's panel is on the right. OCR sometimes reads "O1" as "01" and splits codes ("S1 8" for S18). Both are handled.
 - **Reward screen OCR:** item names are in the 0.12–0.80 vertical band, one column per card, matched against every known reward name with a 0.78 similarity threshold.

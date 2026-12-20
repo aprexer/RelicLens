@@ -268,9 +268,11 @@ struct OverlaySettingsView: View {
                 }
             }
 
-            Section("Hotkeys") {
+            Section("Status HUD & Hotkeys") {
+                Toggle("Show top status HUD bar over Warframe (live status + keybinds)", isOn: $engine.showStatusHUD)
                 LabeledContent("Scan now (rewards, relics, rivens, trades or inventory)", value: "Control-Option-R")
                 LabeledContent("Show/hide this panel", value: "Control-Option-O")
+                LabeledContent("Show/hide top status HUD bar", value: "Control-Option-H")
             }
 
             Section("Status") {
@@ -297,6 +299,13 @@ struct OverlaySettingsView: View {
 }
 
 struct AboutView: View {
+    @ObservedObject private var foundry = FoundryStore.shared
+    @ObservedObject private var inventory = InventoryStore.shared
+    @State private var confirmResetMastery = false
+    @State private var confirmResetInventory = false
+    @State private var confirmResetAll = false
+    @State private var resetMessage = ""
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -308,14 +317,71 @@ struct AboutView: View {
                 Text("Data").font(.headline)
                 Text("Prices and relic tables come from WFInfo's public feeds and WFCD's drop/equipment tables (Warframe Community Developers). Live orders, listings and riven auctions come from warframe.market's public API.")
                     .fixedSize(horizontal: false, vertical: true)
-                Link("github.com/Aprexer/RelicLens", destination: URL(string: "https://github.com/Aprexer/RelicLens")!)
-                Text("© 2026 Aprexer · GPL-3.0 · Not affiliated with Digital Extremes or warframe.market.")
+                Link("github.com/aprexer/RelicLens", destination: URL(string: "https://github.com/aprexer/RelicLens")!)
+                Text("© 2026 aprexer · GPL-3.0 · Not affiliated with Digital Extremes or warframe.market.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Reset local data").font(.headline)
+                    Text("Clear scanned Profile Mastery or Prime Inventory data if an earlier scan captured incorrect items. Your settings, price cache, and trade history are kept.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button("Reset Mastery & Profile (\(foundry.mastered.count))", role: .destructive) {
+                            confirmResetMastery = true
+                        }
+                        .disabled(foundry.mastered.isEmpty && foundry.partialRanks.isEmpty && foundry.overrideTotalXP == nil && foundry.bonusMasteryXP == 0)
+
+                        Button("Reset Scanned Inventory (\(inventory.counts.count))", role: .destructive) {
+                            confirmResetInventory = true
+                        }
+                        .disabled(inventory.counts.isEmpty)
+
+                        Button("Reset Both", role: .destructive) {
+                            confirmResetAll = true
+                        }
+                        .disabled(foundry.mastered.isEmpty && foundry.partialRanks.isEmpty && foundry.overrideTotalXP == nil && foundry.bonusMasteryXP == 0 && inventory.counts.isEmpty)
+                    }
+                    if !resetMessage.isEmpty {
+                        Text(resetMessage)
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                }
                 Divider()
                 UpdatesBox()
             }
             .padding(20)
+        }
+        .alert("Reset Mastery & Profile data?", isPresented: $confirmResetMastery) {
+            Button("Reset Mastery & Profile", role: .destructive) {
+                foundry.clearAllMastery()
+                resetMessage = "Mastery & Profile progress cleared. Ready for a fresh scan."
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This clears all \(foundry.mastered.count) mastered items, partial ranks, and synced Mastery Rank XP.")
+        }
+        .alert("Reset Scanned Prime Inventory?", isPresented: $confirmResetInventory) {
+            Button("Reset Inventory", role: .destructive) {
+                inventory.clearAll()
+                resetMessage = "Scanned Prime Inventory cleared."
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This clears all \(inventory.counts.count) scanned Prime parts and relics from RelicLens.")
+        }
+        .alert("Reset all scanned Mastery & Inventory data?", isPresented: $confirmResetAll) {
+            Button("Reset Both", role: .destructive) {
+                foundry.clearAllMastery()
+                inventory.clearAll()
+                resetMessage = "Mastery, Profile, and Scanned Inventory data cleared."
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This clears all mastered items, partial ranks, synced MR XP, and scanned Prime inventory counts. Settings and trade history are kept.")
         }
     }
 }

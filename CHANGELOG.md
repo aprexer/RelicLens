@@ -6,6 +6,21 @@ Every change that players or contributors would notice goes here, newest first. 
 
 ## [Unreleased]
 
+### Added
+- **Relic Planner in the Relics tab:** pick your squad size (1–4) and refinement, then sort relics by plat value, ducat value, missing items (best for Mastery), best to upgrade (per 100 Void Traces), amount owned or name. Filter to relics you own, 10+ copies, unvaulted, or relics with Prime parts you still need. Each drop shows its chance of at least one copy across your squad. The values match AlecaFrame's Relic Planner, and RelicLens says which prices it uses.
+- **Persistent top status HUD bar over Warframe (`Control-Option-H`):** a compact, click-through bar at the top center of the game shows live status (ready/watching, scanning, active overlay mode, Live Sync progress, pending trade confirmations) plus a keybind cheat-sheet (`⌃⌥R`, `⌃⌥O`, `⌃⌥H`). Automatically clears the MacBook camera notch and menu bar, and can be hidden or shown anytime with **Control-Option-H**, the ◆ menu, or **Overlay** settings.
+- **AlecaFrame-style Missing Primes live buyer view:** selecting any unmastered Prime automatically loads live `warframe.market` online/in-game sellers for every missing part and the full set, compares live missing-parts cost vs. full-set cost (highlighting which saves more plat), gives one-click **Copy `/w`** whisper buttons, direct `warframe.market` links, and **`+1 Bought`** buttons to tick parts into your inventory after trading.
+- **Persistent Star Chart & Intrinsics Mastery sync:** enter your in-game Mastery Rank and "Next Rank in XP" once under **Sync Real MR** so RelicLens saves your Star Chart, Steel Path, Railjack and Duviri Intrinsics XP offset — future gear you master automatically advances your real MR bar.
+- **Reset local data in About:** clear scanned Mastery & Profile progress, scanned Prime Inventory, or both (with confirmation prompts) right from the **About** tab while keeping your settings, price cache, and trade log.
+
+### Changed
+- **Live Sync Profile now skips grey unmastered items automatically:** verified against a real `Show Profile → Equipment` capture, RelicLens strictly pairs `MAX RANK` (and partial `RANK N`) directly beneath each item name instead of using tile brightness (which could trip on a bright Warframe standing behind translucent grey tiles). You can scroll from top to bottom in any sort order with a single **Live Sync Profile (Skips Grey)** button.
+
+### Fixed
+- Short 2–4 letter Warframe and weapon names (`Bo`, `Ash`, `Mag`, `Nyx`, `Hek`, `Lex`, `Volt`, `Soma`, `Lato`) are now recognised on Profile and Inventory scans with exact-match filtering.
+- **Full Profile Equipment coverage (~828 masterable items):** added **Sentinel Weapons** (24 items), **Amps** (`Mote Amp` + all prisms), **K-Drives**, **Kitguns** (Solaris & Deimos), **Venari / Venari Prime**, and the Railjack **Plexus** to the Mastery catalogue, with automatic cache upgrade on launch.
+- Profile Live Sync now reads your in-game **`COMPLETED N/M`** target onto the top Status HUD bar, recovers hovered Rank-30 tiles (`XP ≥ 900,000`), and strips stray 1-character icon prefixes (`A VERITUX`).
+
 ## [1.8] - 2026-12-19
 
 ### Fixed
@@ -101,13 +116,13 @@ Every change that players or contributors would notice goes here, newest first. 
 - Relic browser with plat per crack for each refinement and radshare value.
 - Price check for any prime part or set, with a link to live orders on warframe.market.
 
-[Unreleased]: https://github.com/Aprexer/RelicLens/compare/v1.8...HEAD
-[1.8]: https://github.com/Aprexer/RelicLens/compare/v1.7...v1.8
-[1.7]: https://github.com/Aprexer/RelicLens/compare/v1.6...v1.7
-[1.6]: https://github.com/Aprexer/RelicLens/compare/v1.5...v1.6
-[1.5]: https://github.com/Aprexer/RelicLens/compare/v1.4...v1.5
-[1.4]: https://github.com/Aprexer/RelicLens/compare/v1.3...v1.4
-[1.3]: https://github.com/Aprexer/RelicLens/compare/v1.2...v1.3
-[1.2]: https://github.com/Aprexer/RelicLens/compare/v1.1...v1.2
-[1.1]: https://github.com/Aprexer/RelicLens/compare/818d22e...v1.1
-[1.0]: https://github.com/Aprexer/RelicLens/commit/818d22e
+[Unreleased]: https://github.com/aprexer/RelicLens/compare/v1.8...HEAD
+[1.8]: https://github.com/aprexer/RelicLens/compare/v1.7...v1.8
+[1.7]: https://github.com/aprexer/RelicLens/compare/v1.6...v1.7
+[1.6]: https://github.com/aprexer/RelicLens/compare/v1.5...v1.6
+[1.5]: https://github.com/aprexer/RelicLens/compare/v1.4...v1.5
+[1.4]: https://github.com/aprexer/RelicLens/compare/v1.3...v1.4
+[1.3]: https://github.com/aprexer/RelicLens/compare/v1.2...v1.3
+[1.2]: https://github.com/aprexer/RelicLens/compare/v1.1...v1.2
+[1.1]: https://github.com/aprexer/RelicLens/compare/818d22e...v1.1
+[1.0]: https://github.com/aprexer/RelicLens/commit/818d22e

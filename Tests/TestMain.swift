@@ -62,6 +62,7 @@ struct RelicLensTestMain {
         await runDataStoreTests(t)
         await runPhaseTests(t)
         await runReviewFixTests(t)
+        await runRelicPlannerTests(t)
         if online {
             await runOnlineTests(t)
         }
@@ -150,8 +151,8 @@ func runRecognitionTests(_ t: TestSuite) async {
             OCRLine(text: "Ash Prime Systems", rect: CGRect(x: 0.41, y: 0.27, width: 0.08, height: 0.02)),
             OCRLine(text: "Blueprint", rect: CGRect(x: 0.41, y: 0.295, width: 0.06, height: 0.02)),
             OCRLine(text: "x6", rect: CGRect(x: 0.16, y: 0.78, width: 0.02, height: 0.02)),
-            OCRLine(text: "MASTERED", rect: CGRect(x: 0.20, y: 0.79, width: 0.05, height: 0.02)),
-            OCRLine(text: "Nikana Prime Hilt", rect: CGRect(x: 0.18, y: 0.88, width: 0.08, height: 0.02)),
+            OCRLine(text: "Nikana Prime Hilt", rect: CGRect(x: 0.18, y: 0.86, width: 0.08, height: 0.02)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.18, y: 0.885, width: 0.06, height: 0.018)),
             OCRLine(text: "Braton Prime Barrel", rect: CGRect(x: 0.52, y: 0.48, width: 0.08, height: 0.02))
         ]
         let scanned = InventoryMatcher.matchGrid(lines: gridLines, index: idx)
@@ -622,14 +623,74 @@ func runPhaseTests(_ t: TestSuite) async {
         t.checkEqual(hdr?.totalMasteryXP, 842_500, "Profile header Total Mastery XP parsed")
 
         let partialGrid = [
-            ScannedGridItem(name: "Soma", count: 1, isMastered: false, rect: CGRect(x: 0.21, y: 0.48, width: 0.08, height: 0.02), score: 1)
+            ScannedGridItem(name: "Soma", count: 1, isMastered: false, rect: CGRect(x: 0.21, y: 0.47, width: 0.08, height: 0.018), score: 1)
         ]
         let rankLines = [
-            OCRLine(text: "18", rect: CGRect(x: 0.23, y: 0.38, width: 0.02, height: 0.02))
+            OCRLine(text: "RANK 18", rect: CGRect(x: 0.21, y: 0.49, width: 0.06, height: 0.018))
         ]
         let enriched = ProfileInspector.enrichProfileMastery(items: partialGrid, lines: rankLines, image: nil)
-        t.checkEqual(enriched.first?.detectedRank, 18, "Partial rank 18 paired to profile tile")
-        t.checkEqual(enriched.first?.isMastered, false, "Rank 18 not marked fully mastered")
+        t.checkEqual(enriched.first?.detectedRank, 18, "Partial RANK 18 directly below tile paired")
+        t.checkEqual(enriched.first?.isMastered, false, "RANK 18 not marked fully mastered")
+
+        // Real Show Profile → Equipment grid layout (MAX RANK vs adjacent grey tiles + short names)
+        let profileNames = [
+            "Acceltra", "Acceltra Prime", "Ack & Brunt", "Acrid",
+            "Adarza Kavat", "Aegrit", "Aeolak", "Afentis",
+            "Afentis Prime", "Afuris", "Afuris Prime", "Akarius",
+            "Akarius Prime", "Akbolto", "Akbolto Prime", "Akbronco",
+            "Bo", "Volt", "Soma"
+        ]
+        let profIdx = profileNames.map { IndexEntry(norm: Matcher.norm($0), name: $0) }
+        let realProfileLines = [
+            // Row 1: 4 MAX RANK + 4 grey
+            OCRLine(text: "ACCELTRA", rect: CGRect(x: 0.04, y: 0.47, width: 0.06, height: 0.016)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.05, y: 0.49, width: 0.06, height: 0.016)),
+            OCRLine(text: "ACCELTRA PRIME", rect: CGRect(x: 0.16, y: 0.47, width: 0.08, height: 0.016)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.16, y: 0.49, width: 0.06, height: 0.016)),
+            OCRLine(text: "ACK & BRUNT", rect: CGRect(x: 0.27, y: 0.47, width: 0.08, height: 0.016)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.27, y: 0.49, width: 0.06, height: 0.016)),
+            OCRLine(text: "ACRID", rect: CGRect(x: 0.37, y: 0.47, width: 0.06, height: 0.016)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.38, y: 0.49, width: 0.06, height: 0.016)),
+            OCRLine(text: "ADARZA KAVAT", rect: CGRect(x: 0.50, y: 0.49, width: 0.08, height: 0.016)),
+            OCRLine(text: "AEGRIT", rect: CGRect(x: 0.60, y: 0.49, width: 0.06, height: 0.016)),
+            OCRLine(text: "AEOLAK", rect: CGRect(x: 0.72, y: 0.49, width: 0.06, height: 0.016)),
+            OCRLine(text: "AFENTIS", rect: CGRect(x: 0.83, y: 0.49, width: 0.06, height: 0.016)),
+            // Row 2: grey Afentis Prime directly below MAX RANK Acceltra, etc.
+            OCRLine(text: "AFENTIS PRIME", rect: CGRect(x: 0.05, y: 0.65, width: 0.08, height: 0.016)),
+            OCRLine(text: "AFURIS", rect: CGRect(x: 0.15, y: 0.63, width: 0.06, height: 0.016)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.16, y: 0.65, width: 0.06, height: 0.016)),
+            OCRLine(text: "AFURIS PRIME", rect: CGRect(x: 0.27, y: 0.65, width: 0.08, height: 0.016)),
+            OCRLine(text: "AKARIUS", rect: CGRect(x: 0.38, y: 0.63, width: 0.06, height: 0.016)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.39, y: 0.65, width: 0.06, height: 0.016)),
+            OCRLine(text: "AKARIUS PRIME", rect: CGRect(x: 0.50, y: 0.65, width: 0.08, height: 0.016)),
+            OCRLine(text: "AKBOLTO", rect: CGRect(x: 0.61, y: 0.65, width: 0.06, height: 0.016)),
+            OCRLine(text: "AKBOLTO PRIME", rect: CGRect(x: 0.73, y: 0.63, width: 0.08, height: 0.016)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.73, y: 0.65, width: 0.06, height: 0.016)),
+            OCRLine(text: "AKBRONCO", rect: CGRect(x: 0.84, y: 0.63, width: 0.06, height: 0.016)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.84, y: 0.65, width: 0.06, height: 0.016)),
+            // Short 2–4 letter names: mastered Bo + grey Volt + noise "WYT"
+            OCRLine(text: "BO", rect: CGRect(x: 0.05, y: 0.79, width: 0.03, height: 0.016)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.05, y: 0.81, width: 0.06, height: 0.016)),
+            OCRLine(text: "VOLT", rect: CGRect(x: 0.16, y: 0.81, width: 0.04, height: 0.016)),
+            OCRLine(text: "WYT", rect: CGRect(x: 0.27, y: 0.81, width: 0.03, height: 0.016))
+        ]
+        let profScanned = ProfileInspector.enrichProfileMastery(
+            items: InventoryMatcher.matchGrid(lines: realProfileLines, index: profIdx),
+            lines: realProfileLines,
+            image: nil
+        )
+        let masteredNames = Set(profScanned.filter(\.isMastered).map(\.name))
+        let skippedNames = Set(profScanned.filter { !$0.isMastered }.map(\.name))
+        let expectedMastered: Set<String> = [
+            "Acceltra", "Acceltra Prime", "Ack & Brunt", "Acrid",
+            "Afuris", "Akarius", "Akbolto Prime", "Akbronco", "Bo"
+        ]
+        let expectedGrey: Set<String> = [
+            "Adarza Kavat", "Aegrit", "Aeolak", "Afentis",
+            "Afentis Prime", "Afuris Prime", "Akarius Prime", "Akbolto", "Volt"
+        ]
+        t.checkEqual(masteredNames, expectedMastered, "All 9 MAX RANK tiles (including short Bo) marked mastered")
+        t.checkEqual(skippedNames, expectedGrey, "All 9 grey tiles (including Afuris Prime & Volt) skipped cleanly")
 
         // 4. Weapon-to-weapon dependencies ("Keep Tipedo to craft Lesion") & Clan Dojo lab detection
         let meleeJSON = """
@@ -877,6 +938,163 @@ func runReviewFixTests(_ t: TestSuite) async {
         let decodedWatch = try JSONDecoder().decode(RivenWatch.self, from: legacyJSON)
         t.checkEqual(decodedWatch.seenAuctionIDs.count, 2, "Legacy RivenWatch JSON decodes seenAuctionIDs")
         t.checkEqual(decodedWatch.seenAuctionOrder.count, 2, "Legacy RivenWatch JSON seeds seenAuctionOrder")
+    }
+
+    await t.group("Extended Profile equipment categories, hovered XP & COMPLETED counter") {
+        // Misc.json parsing extracts K-Drives (6k XP), Kitguns (Solaris + Deimos), and Amps (Mote Prism -> Mote Amp)
+        let miscJSON = """
+        [
+          {"name":"Bad Baby","type":"K-Drive Component","masterable":true},
+          {"name":"Catchmoon","type":"Kitgun Component","masterable":true},
+          {"name":"Sporelacer","type":"Pistol","masterable":false},
+          {"name":"Mote Prism","type":"Amp","masterable":false},
+          {"name":"Raplak Prism","type":"Amp","masterable":false},
+          {"name":"Mote Scaffold","type":"Amp","masterable":false},
+          {"name":"Amphitheater Scene","type":"Captura","masterable":false}
+        ]
+        """.data(using: .utf8)!
+        let misc = MasteryMath.parseMiscMasterableJSON(miscJSON)
+        t.checkEqual(misc.count, 5, "Misc parser picks K-Drives, Solaris/Deimos Kitguns, and Amp Prisms only")
+        let badBaby = misc.first { $0.name == "Bad Baby" }
+        t.checkEqual(badBaby?.category, "K-Drives", "K-Drive categorized cleanly")
+        t.checkEqual(badBaby?.masteryXP, 6_000, "K-Drive awards 6,000 Mastery XP")
+        t.check(misc.contains { $0.name == "Sporelacer" && $0.category == "Kitguns" }, "Deimos Kitgun included")
+        t.check(misc.contains { $0.name == "Mote Amp" && $0.category == "Amps" }, "Mote Prism normalized to Mote Amp")
+        t.check(misc.contains { $0.name == "Raplak Prism" && $0.category == "Amps" }, "Operator Amp Prism included")
+
+        // Pets.json forces Venari / Venari Prime even when WFCD marks masterable=false, skipping mutagens
+        let petsJSON = """
+        [
+          {"name":"Venari","type":"Warframe","masterable":false},
+          {"name":"Venari Prime","type":"Warframe","masterable":false},
+          {"name":"Adra Mutagen","type":"Pet","masterable":false},
+          {"name":"Huras Kubrow","type":"Pet","masterable":true}
+        ]
+        """.data(using: .utf8)!
+        let pets = MasteryMath.parseCategoryJSON(petsJSON, categoryLabel: "Pets")
+        t.checkEqual(pets.map(\.name).sorted(), ["Huras Kubrow", "Venari", "Venari Prime"],
+                     "Venari & Venari Prime included in Pets while mutagens stay excluded")
+
+        // Real Show Profile → Equipment capture: COMPLETED 406/802, icon-prefixed "A VERITUX", and hovered "EQUINOX" XP
+        let lines = [
+            OCRLine(text: "COMPLETED", rect: CGRect(x: 0.08, y: 0.32, width: 0.07, height: 0.02)),
+            OCRLine(text: "406/802", rect: CGRect(x: 0.19, y: 0.32, width: 0.06, height: 0.02)),
+            OCRLine(text: "A VERITUX", rect: CGRect(x: 0.92, y: 0.26, width: 0.06, height: 0.015)),
+            OCRLine(text: "MAX RANK", rect: CGRect(x: 0.92, y: 0.28, width: 0.05, height: 0.014)),
+            OCRLine(text: "EQUINOX", rect: CGRect(x: 0.50, y: 0.48, width: 0.06, height: 0.015)),
+            OCRLine(text: "Used 0.2%", rect: CGRect(x: 0.50, y: 0.53, width: 0.05, height: 0.014)),
+            OCRLine(text: "XP 3,553,545", rect: CGRect(x: 0.50, y: 0.55, width: 0.06, height: 0.014)),
+            OCRLine(text: "EXERGIS", rect: CGRect(x: 0.62, y: 0.65, width: 0.06, height: 0.015)),
+            OCRLine(text: "KUVA BRAMMA", rect: CGRect(x: 0.20, y: 0.48, width: 0.07, height: 0.015)),
+            OCRLine(text: "XP 1,200,000", rect: CGRect(x: 0.20, y: 0.55, width: 0.06, height: 0.014))
+        ]
+        let hdr = ProfileInspector.parseHeader(lines: lines)
+        t.checkEqual(hdr?.completedCount, 406, "Parses Profile COMPLETED 406/802 numerator")
+        t.checkEqual(hdr?.profileTotalCount, 802, "Parses Profile COMPLETED 406/802 denominator")
+
+        let idx = ["Veritux", "Equinox", "Exergis", "Kuva Bramma"].map { IndexEntry(norm: Matcher.norm($0), name: $0) }
+        let matched = InventoryMatcher.matchGrid(lines: lines, index: idx)
+        let enriched = ProfileInspector.enrichProfileMastery(items: matched, lines: lines, image: nil)
+        t.checkEqual(enriched.first { $0.name == "Veritux" }?.isMastered, true, "1-char icon prefix 'A VERITUX' matched and marked mastered")
+        t.checkEqual(enriched.first { $0.name == "Equinox" }?.isMastered, true, "Hovered Rank-30 tile with XP >= 900k recovered as mastered")
+        t.checkEqual(enriched.first { $0.name == "Exergis" }?.isMastered, false, "Grey unmastered tile stays unmastered")
+        t.checkEqual(enriched.first { $0.name == "Kuva Bramma" }?.isMastered, false, "Rank-40 hovered item does not falsely mark mastered from 1.2M XP alone")
+
+        // Real MR sync stores Star Chart/Intrinsics bonus XP as an offset so newly mastered gear advances MR
+        let savedBonus = UserDefaults.standard.object(forKey: "bonusMasteryXP")
+        let savedOverride = UserDefaults.standard.object(forKey: "syncedTotalMasteryXP")
+        defer {
+            if let savedBonus { UserDefaults.standard.set(savedBonus, forKey: "bonusMasteryXP") }
+            else { UserDefaults.standard.removeObject(forKey: "bonusMasteryXP") }
+            if let savedOverride { UserDefaults.standard.set(savedOverride, forKey: "syncedTotalMasteryXP") }
+            else { UserDefaults.standard.removeObject(forKey: "syncedTotalMasteryXP") }
+        }
+        let mrDir = FileManager.default.temporaryDirectory.appendingPathComponent("reliclens-mr-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: mrDir) }
+        let fs = FoundryStore(directory: mrDir)
+        let wfJSON = """
+        [
+          {"name":"Excalibur","masterable":true,"masteryReq":0},
+          {"name":"Wisp Prime","masterable":true,"masteryReq":0}
+        ]
+        """.data(using: .utf8)!
+        fs.seedFromPrimeSets([])
+        let eq = MasteryMath.parseCategoryJSON(wfJSON, categoryLabel: "Warframes")
+        // Seed catalogue via cache round-trip in temp dir
+        if let enc = try? JSONEncoder().encode(eq) {
+            try? enc.write(to: mrDir.appendingPathComponent("equipment_catalogue.json"))
+        }
+        let fs2 = FoundryStore(directory: mrDir)
+        fs2.setMastered(true, for: "Excalibur") // 6,000 equip XP
+        fs2.setInGameMastery(rank: 25, xpToNextRank: 45_000)
+        let ds = DataStore()
+        let pBefore = fs2.progress(using: ds)
+        t.checkEqual(pBefore.rank, 25, "Synced MR reports MR 25")
+        t.checkEqual(pBefore.xpRemainingToNextRank, 45_000, "Synced MR reports exact 45,000 XP to MR 26")
+        t.check(pBefore.bonusXP > 1_500_000, "Star Chart/Intrinsics bonus offset stored")
+        fs2.setMastered(true, for: "Wisp Prime") // +6,000 equip XP
+        let pAfter = fs2.progress(using: ds)
+        t.checkEqual(pAfter.xpRemainingToNextRank, 39_000, "Mastering a new Warframe reduces XP to MR 26 by 6,000")
+    }
+}
+
+func runRelicPlannerTests(_ t: TestSuite) async {
+    await t.group("Relic Planner squad value and odds") {
+        // Neo K7 as shown in AlecaFrame's docs (Exceptional, squad 4: 8p / 46 ducats).
+        let neoK7 = Relic(id: "Neo K7", vaulted: false, drops: [
+            Drop(rarity: .common, name: "Burston Prime Receiver"),
+            Drop(rarity: .common, name: "Fulmin Prime Barrel"),
+            Drop(rarity: .common, name: "Forma Blueprint"),
+            Drop(rarity: .uncommon, name: "Baruuk Prime Chassis Blueprint"),
+            Drop(rarity: .uncommon, name: "Gunsen Prime Handle"),
+            Drop(rarity: .rare, name: "Khora Prime Neuroptics Blueprint")])
+        let plat: [String: Double] = ["Burston Prime Receiver": 3, "Fulmin Prime Barrel": 6,
+                                      "Baruuk Prime Chassis Blueprint": 4, "Gunsen Prime Handle": 7,
+                                      "Khora Prime Neuroptics Blueprint": 19]
+        let duc: [String: Double] = ["Burston Prime Receiver": 15, "Fulmin Prime Barrel": 15,
+                                     "Baruuk Prime Chassis Blueprint": 45, "Gunsen Prime Handle": 45,
+                                     "Khora Prime Neuroptics Blueprint": 100]
+        var owned: [String: Int] = ["Fulmin Prime Barrel": 2]
+        var relics: [String: Int] = ["Neo K7": 12]
+        let sets: [String: String] = ["Burston Prime Receiver": "Burston Prime", "Fulmin Prime Barrel": "Fulmin Prime",
+                                      "Baruuk Prime Chassis Blueprint": "Baruuk Prime", "Gunsen Prime Handle": "Gunsen Prime",
+                                      "Khora Prime Neuroptics Blueprint": "Khora Prime"]
+        var mastered: Set<String> = ["Khora Prime"]
+        func ctx() -> RelicPlannerContext {
+            RelicPlannerContext(plat: { plat[$0] ?? 0 }, ducats: { duc[$0] ?? 0 },
+                                ownedItem: { owned[$0] ?? 0 }, ownedRelic: { relics[$0] ?? 0 },
+                                setForPart: { sets[$0] }, isMastered: { mastered.contains($0) })
+        }
+        t.checkApprox(RelicPlanner.value(neoK7, .exceptional, squad: 4, ducats: false, ctx: ctx()), 8.02, "Squad 4 plat matches AlecaFrame's 8p")
+        t.checkApprox(RelicPlanner.value(neoK7, .exceptional, squad: 4, ducats: true, ctx: ctx()), 46.04, "Squad 4 ducats matches AlecaFrame's 46")
+        t.checkApprox(RelicPlanner.value(neoK7, .exceptional, squad: 1, ducats: false, ctx: ctx()), 4.29, "Solo is the plain average")
+        t.checkApprox(RelicPlanner.value(neoK7, .exceptional, squad: 2, ducats: false, ctx: ctx()), 6.16, "Squad 2")
+        t.checkApprox(RelicPlanner.value(neoK7, .exceptional, squad: 3, ducats: true, ctx: ctx()), 40.9, tol: 0.05, "Squad 3 ducats")
+        t.checkApprox(RelicPlanner.atLeastOne(0.2333, squad: 4), 0.6545, tol: 0.001, "Common at least once in 4")
+        t.checkApprox(RelicPlanner.atLeastOne(0.13, squad: 4), 0.4271, tol: 0.001, "Uncommon at least once in 4")
+        t.checkApprox(RelicPlanner.atLeastOne(0.04, squad: 4), 0.1507, tol: 0.001, "Rare at least once in 4")
+        t.checkEqual(RelicPlanner.traceCost(.radiant), 100, "Radiant costs 100 traces")
+        let gain = RelicPlanner.upgradeGainPer100Traces(neoK7, squad: 1, ducats: false, ctx: ctx())
+        t.checkApprox(gain, RelicPlanner.value(neoK7, .radiant, squad: 1, ducats: false, ctx: ctx())
+                      - RelicPlanner.value(neoK7, .intact, squad: 1, ducats: false, ctx: ctx()), "Upgrade gain is Radiant minus Intact")
+
+        t.checkEqual(RelicPlanner.missingItems(neoK7, ctx: ctx()), 3, "Missing: not owned, not mastered, not Forma")
+        t.check(!RelicPlanner.allRewardsOwned(neoK7, ctx: ctx()), "Not every reward owned yet")
+        owned["Burston Prime Receiver"] = 1; mastered.formUnion(["Baruuk Prime", "Gunsen Prime"])
+        t.check(RelicPlanner.allRewardsOwned(neoK7, ctx: ctx()), "Owned or mastered every Prime part")
+
+        var f = RelicPlannerFilter(); f.tenOrMore = true
+        t.check(RelicPlanner.matches(neoK7, filter: f, ctx: ctx()), "12 copies passes 10+")
+        relics["Neo K7"] = 3
+        t.check(!RelicPlanner.matches(neoK7, filter: f, ctx: ctx()), "3 copies fails 10+")
+        f = RelicPlannerFilter(); f.onlyOwned = true; relics["Neo K7"] = 0
+        t.check(!RelicPlanner.matches(neoK7, filter: f, ctx: ctx()), "Only owned hides unowned relics")
+
+        let cheap = Relic(id: "Lith A1", vaulted: true, drops: [Drop(rarity: .common, name: "Forma Blueprint")])
+        let order = RelicPlanner.sorted([cheap, neoK7], sort: .platProfit, ref: .intact, squad: 4, ctx: ctx()).map(\.id)
+        t.checkEqual(order, ["Neo K7", "Lith A1"], "Sorts by plat value, highest first")
+        t.checkEqual(RelicPlanner.sorted([neoK7, cheap], sort: .name, ref: .intact, squad: 4, ctx: ctx()).map(\.id),
+                     ["Lith A1", "Neo K7"], "Name sort is alphabetical")
     }
 }
 

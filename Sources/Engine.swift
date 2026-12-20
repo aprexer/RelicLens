@@ -97,7 +97,7 @@ final class LogWatcher {
     }
 }
 
-/// Control-Option-R scans the screen on demand. Control-Option-O opens the control panel.
+/// Control-Option-R scans on demand. Control-Option-O toggles the panel. Control-Option-H toggles the top Status HUD.
 enum Hotkey {
     private static var refs: [EventHotKeyRef?] = []
 
@@ -109,16 +109,17 @@ enum Hotkey {
                               nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
             let which = hk.id
             Task { @MainActor in
-                if which == 2 {
-                    ControlPanel.shared.toggle()
-                } else {
-                    Engine.shared.scan(auto: false)
+                switch which {
+                case 2: ControlPanel.shared.toggle()
+                case 3: Engine.shared.toggleStatusHUD()
+                default: Engine.shared.scan(auto: false)
                 }
             }
             return noErr
         }, 1, &spec, nil, nil)
         add(key: kVK_ANSI_R, id: 1)
         add(key: kVK_ANSI_O, id: 2)
+        add(key: kVK_ANSI_H, id: 3)
     }
 
     private static func add(key: Int, id: UInt32) {
@@ -131,12 +132,9 @@ enum Hotkey {
 
 enum LiveSyncMode: Equatable {
     case off
-    /// Auto-detects bright/mastered tiles and partial ranks (1–29) on Show Profile → Equipment,
-    /// plus Total Mastery XP from the Show Profile summary screen.
+    /// Reads `MAX RANK` (mastered) and `RANK N` (in-progress) directly under each item on
+    /// Show Profile → Equipment while skipping grey unmastered tiles automatically in any sort order.
     case profileAuto
-    /// Theme-proof fast sweep: marks every equipment name visible on screen as Mastered
-    /// (use while Show Profile → Equipment is sorted by Progress, scrolling down to your last mastered row).
-    case profileAllVisible
     /// Hands-free Prime Parts & Relics inventory sync as you scroll Equipment → Inventory → Prime Parts.
     case inventoryParts
 }
@@ -281,13 +279,12 @@ final class LiveScanner {
         switch mode {
         case .off:
             return
-        case .profileAuto, .profileAllVisible:
+        case .profileAuto:
             let foundry = FoundryStore.shared
             if foundry.catalogue.isEmpty {
                 foundry.seedFromPrimeSets(DataStore.shared.sets)
             }
             let idx = foundry.equipmentIndex
-            let markAll = (mode == .profileAllVisible)
             let parsed = await Task.detached(priority: .userInitiated) { () -> (lines: [OCRLine], items: [ScannedGridItem], header: ProfileHeaderReading?) in
                 guard let lines = try? OCR.recognize(img, customWords: [], fullScreen: true, fast: false, maxWidth: 2600, languages: langs) else {
                     return ([], [], nil)
@@ -302,11 +299,17 @@ final class LiveScanner {
                 foundry.applyProfileHeader(h)
             }
             if !parsed.items.isEmpty || parsed.header != nil { markSyncActivity() }
-            let newlyAdded = foundry.applyProfileScan(parsed.items, markAllVisibleAsMastered: markAll)
+            let newlyAdded = foundry.applyProfileScan(parsed.items, markAllVisibleAsMastered: false)
+            let masteredHere = parsed.items.filter(\.isMastered).count
+            let skippedGrey = parsed.items.count - masteredHere
             let prog = foundry.progress(using: DataStore.shared)
-            let msg = "LIVE PROFILE SYNC: \(prog.masteredCount) Mastered (\(prog.rankLabel)) · saw \(parsed.items.count) tiles (+\(newlyAdded) new) — scroll in Warframe"
-            e.liveSyncStatus = msg
-            OverlayController.shared.showSyncHUD(msg)
+            let countLabel: String
+            if let target = foundry.profileCompletedCount, target > 0 {
+                countLabel = "\(prog.masteredCount)/\(target) Mastered"
+            } else {
+                countLabel = "\(prog.masteredCount) Mastered"
+            }
+            e.liveSyncStatus = "\(countLabel) (\(prog.rankLabel)) · screen: \(masteredHere) MAX RANK, \(skippedGrey) grey skipped (+\(newlyAdded) new)"
 
         case .inventoryParts:
             let store = DataStore.shared
@@ -332,9 +335,7 @@ final class LiveScanner {
                 for (n, c) in relicCounts { InventoryStore.shared.setCount(c, for: n) }
             }
             let totals = InventoryStore.shared.totals(using: store)
-            let msg = "LIVE INVENTORY SYNC: \(totals.distinctItems) items (~\(fmtPlat(totals.totalPlat))) · saw \(parsed.items.count + parsed.relics.count) tiles — scroll in Warframe"
-            e.liveSyncStatus = msg
-            OverlayController.shared.showSyncHUD(msg)
+            e.liveSyncStatus = "\(totals.distinctItems) items (~\(fmtPlat(totals.totalPlat))) · saw \(parsed.items.count + parsed.relics.count) tiles — scroll in Warframe"
         }
     }
 }
@@ -399,6 +400,13 @@ final class Engine: ObservableObject {
         }
     }
 
+    @Published var showStatusHUD: Bool {
+        didSet {
+            UserDefaults.standard.set(showStatusHUD, forKey: "showStatusHUD")
+            StatusHUDController.shared.updateVisibility()
+        }
+    }
+
     @Published var watchStatus = "Starting…"
     @Published var logPathDisplay = "Not found yet"
     @Published var lastMatches: [RewardMatch] = []
@@ -412,15 +420,15 @@ final class Engine: ObservableObject {
             LiveScanner.shared.markSyncActivity()
             if liveSyncMode == .off {
                 liveSyncStatus = ""
-                OverlayController.shared.hideSyncHUD()
             } else {
-                OverlayController.shared.showSyncHUD("Live Sync ready — bring Warframe to the front and scroll slowly")
+                liveSyncStatus = "Ready — switch to Warframe and scroll slowly"
             }
+            StatusHUDController.shared.updateVisibility()
         }
     }
     @Published var liveSyncStatus: String = ""
 
-    private(set) var isScanning = false
+    @Published private(set) var isScanning = false
     private var watcher: LogWatcher?
     private var activeFissureRewards: [RewardMatch] = []
     private var lastPickedCandidate: (item: RewardItem, note: String)?
@@ -436,6 +444,7 @@ final class Engine: ObservableObject {
             "pickMode": PickMode.cheap.rawValue,
             "protectVaulted": true,
             "showDetailCard": true,
+            "showStatusHUD": true,
             "ducatPlatWarn": 25.0,
             "gameLanguage": GameLanguage.en.rawValue,
             "playerIGN": "",
@@ -453,6 +462,7 @@ final class Engine: ObservableObject {
         _pickMode = Published(initialValue: PickMode(rawValue: d.string(forKey: "pickMode") ?? "") ?? .cheap)
         _protectVaulted = Published(initialValue: d.bool(forKey: "protectVaulted"))
         _showDetailCard = Published(initialValue: d.bool(forKey: "showDetailCard"))
+        _showStatusHUD = Published(initialValue: d.bool(forKey: "showStatusHUD"))
         _ducatPlatWarn = Published(initialValue: d.double(forKey: "ducatPlatWarn"))
         _gameLanguage = Published(initialValue: GameLanguage(rawValue: d.string(forKey: "gameLanguage") ?? "") ?? .en)
         _playerIGN = Published(initialValue: d.string(forKey: "playerIGN") ?? "")
@@ -462,6 +472,13 @@ final class Engine: ObservableObject {
         _detectTrades = Published(initialValue: d.bool(forKey: "detectTrades"))
         _keepTradeProofs = Published(initialValue: d.bool(forKey: "keepTradeProofs"))
         _tradeProofRetentionDays = Published(initialValue: max(1, d.integer(forKey: "tradeProofRetentionDays")))
+    }
+
+    func toggleStatusHUD() {
+        showStatusHUD.toggle()
+        if !showStatusHUD && liveSyncMode == .off {
+            OverlayController.shared.showMessage("Status HUD hidden — press ⌃⌥H to show it again", seconds: 2.2)
+        }
     }
 
     static func isWarframeFrontmost() -> Bool {
@@ -475,6 +492,7 @@ final class Engine: ObservableObject {
     func start() {
         Hotkey.register()
         LiveScanner.shared.start()
+        StatusHUDController.shared.start()
         restartWatcher()
         TradeStore.shared.pruneExpiredProofs(retentionDays: tradeProofRetentionDays)
         if !CGPreflightScreenCaptureAccess() {

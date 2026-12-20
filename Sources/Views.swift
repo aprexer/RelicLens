@@ -62,6 +62,7 @@ struct MenuContent: View {
         Divider()
         Toggle("Auto-scan when rewards appear", isOn: $engine.autoScan)
         Toggle("Live relic labels", isOn: $engine.liveRelics)
+        Toggle("Top status HUD bar   ⌃⌥H", isOn: $engine.showStatusHUD)
         Picker("Recommend", selection: $engine.pickMode) {
             ForEach(PickMode.allCases) { Text($0.short).tag($0) }
         }
@@ -79,71 +80,102 @@ struct MenuContent: View {
 
 // MARK: - Relics Browser (Phase 1: Ducats + Where to Farm)
 
-enum RelicSort: String, CaseIterable, Identifiable {
-    case radiant = "Radiant plat"
-    case intact = "Intact plat"
-    case share = "Radshare plat"
-    case ducatsIntact = "Intact ducats"
-    case ducatsRadiant = "Radiant ducats"
-    case name = "Name"
-    var id: String { rawValue }
+@MainActor
+func liveRelicPlannerContext(_ store: DataStore) -> RelicPlannerContext {
+    let inventory = InventoryStore.shared
+    let foundry = FoundryStore.shared
+    var setByPart: [String: String] = [:]
+    for set in store.sets { for part in set.parts { setByPart[part.name] = set.id } }
+    let items = store.items
+    return RelicPlannerContext(
+        plat: { items[$0]?.plat ?? 0 },
+        ducats: { Double(items[$0]?.ducats ?? 0) },
+        ownedItem: { inventory.ownedCount(for: $0) },
+        ownedRelic: { inventory.ownedCount(for: "\($0) Relic") },
+        setForPart: { setByPart[$0] },
+        isMastered: { foundry.isMastered($0) })
 }
 
 struct RelicsView: View {
     @EnvironmentObject var store: DataStore
+    @ObservedObject private var inventory = InventoryStore.shared
     @State private var query = ""
-    @State private var sort: RelicSort = .radiant
-    @State private var hideVaulted = false
+    @State private var sort: RelicPlannerSort = .platProfit
+    @State private var refinement: Refinement = .radiant
+    @State private var squad = 4
+    @State private var filter = RelicPlannerFilter()
     @State private var selection: String?
 
-    private var filtered: [Relic] {
+    private func filtered(_ ctx: RelicPlannerContext) -> [Relic] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        var list = store.relics.filter { r in
-            if hideVaulted && r.vaulted { return false }
+        let list = store.relics.filter { r in
+            guard RelicPlanner.matches(r, filter: filter, ctx: ctx) else { return false }
             if q.isEmpty { return true }
             if r.id.lowercased().contains(q) { return true }
             if r.drops.contains(where: { $0.name.lowercased().contains(q) }) { return true }
             return store.farmLocations(for: r.id).contains { $0.place.lowercased().contains(q) }
         }
-        switch sort {
-        case .name: break
-        case .intact: list.sort { store.ev($0, .intact) > store.ev($1, .intact) }
-        case .radiant: list.sort { store.ev($0, .radiant) > store.ev($1, .radiant) }
-        case .share: list.sort { store.evShare($0, .radiant) > store.evShare($1, .radiant) }
-        case .ducatsIntact: list.sort { store.evDucats($0, .intact) > store.evDucats($1, .intact) }
-        case .ducatsRadiant: list.sort { store.evDucats($0, .radiant) > store.evDucats($1, .radiant) }
-        }
-        return list
+        return RelicPlanner.sorted(list, sort: sort, ref: refinement, squad: squad, ctx: ctx)
     }
 
     var body: some View {
+        let ctx = liveRelicPlannerContext(store)
+        let list = filtered(ctx)
         HSplitView {
             VStack(alignment: .leading, spacing: 6) {
                 TextField("Search relic (Axi A1), drop (Nikana Prime) or mission (Apollo)", text: $query)
                     .textFieldStyle(.roundedBorder)
                 HStack {
                     Picker("Sort", selection: $sort) {
-                        ForEach(RelicSort.allCases) { Text($0.rawValue).tag($0) }
+                        ForEach(RelicPlannerSort.allCases) { Text($0.rawValue).tag($0) }
                     }
-                    .frame(width: 210)
-                    Toggle("Hide vaulted", isOn: $hideVaulted)
+                    .frame(width: 260)
+                    Spacer()
                 }
-                List(filtered, selection: $selection) { r in
+                HStack {
+                    Picker("", selection: $refinement) {
+                        ForEach(Refinement.allCases) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                    .help("Refinement used for the values")
+                    Picker("Squad", selection: $squad) {
+                        ForEach(1...4, id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    .frame(width: 110)
+                    .help("How many people in your squad crack this same relic. You take the best reward.")
+                    Spacer()
+                }
+                HStack(spacing: 10) {
+                    Toggle("Only owned", isOn: $filter.onlyOwned)
+                    Toggle("10+ copies", isOn: $filter.tenOrMore)
+                    Toggle("Hide vaulted", isOn: $filter.hideVaulted)
+                    Toggle("Hide all-owned", isOn: $filter.hideAllRewardsOwned)
+                        .help("Hide relics where you already own or have mastered every Prime part")
+                }
+                .toggleStyle(.checkbox)
+                .font(.caption)
+                List(list, selection: $selection) { r in
                     HStack {
                         Text(r.id).bold()
                         if r.vaulted { Badge("VAULTED", .orange) }
+                        let owned = ctx.ownedRelic(r.id)
+                        if owned > 0 { Text("×\(owned)").font(.caption).foregroundStyle(.cyan) }
                         Spacer()
-                        Text(sortLabel(r))
+                        Text(RelicPlanner.label(r, sort: sort, ref: refinement, squad: squad, ctx: ctx))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
+                Text("\(list.count) relics · values are the expected best reward when \(squad == 1 ? "you crack it alone" : "\(squad) players crack it")")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
-            .frame(minWidth: 310)
+            .frame(minWidth: 340)
 
             Group {
                 if let id = selection, let r = store.relicByID[id] {
-                    RelicDetail(relic: r)
+                    RelicDetail(relic: r, squad: squad, refinement: refinement)
                 } else {
                     Text("Pick a relic to see its drops, plat/ducat value, and where to farm it")
                         .foregroundStyle(.secondary)
@@ -153,25 +185,18 @@ struct RelicsView: View {
             .frame(minWidth: 440)
         }
     }
-
-    private func sortLabel(_ r: Relic) -> String {
-        switch sort {
-        case .intact: return String(format: "%.1fp", store.ev(r, .intact))
-        case .share: return String(format: "%.1fp", store.evShare(r, .radiant))
-        case .ducatsIntact: return String(format: "%.0fd", store.evDucats(r, .intact))
-        case .ducatsRadiant: return String(format: "%.0fd", store.evDucats(r, .radiant))
-        default: return String(format: "%.1fp", store.ev(r, .radiant))
-        }
-    }
 }
 
 struct RelicDetail: View {
     @EnvironmentObject var store: DataStore
     @ObservedObject private var inventory = InventoryStore.shared
     let relic: Relic
+    var squad: Int = 4
+    var refinement: Refinement = .radiant
 
     var body: some View {
         let farms = store.farmLocations(for: relic.id)
+        let ctx = liveRelicPlannerContext(store)
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -201,6 +226,8 @@ struct RelicDetail: View {
                         Text("Sold 48h").bold()
                         Text("Int").bold()
                         Text("Rad").bold()
+                        Text("≥1 (\(squad)×)").bold()
+                            .help("Chance at least one of the \(squad) cracks gives this, at \(refinement.label)")
                     }
                     Divider()
                     ForEach(relic.drops, id: \.self) { d in
@@ -215,6 +242,7 @@ struct RelicDetail: View {
                             Text(it?.volume.map(String.init) ?? "–").monospacedDigit()
                             Text(pct(Refinement.intact.chance(d.rarity))).monospacedDigit().foregroundStyle(.secondary)
                             Text(pct(Refinement.radiant.chance(d.rarity))).monospacedDigit().foregroundStyle(.secondary)
+                            Text(pct(RelicPlanner.atLeastOne(refinement.chance(d.rarity), squad: squad))).monospacedDigit()
                         }
                     }
                 }
@@ -231,13 +259,22 @@ struct RelicDetail: View {
                         }
                     }
                     VStack(spacing: 2) {
-                        Text("Radshare (4×)").font(.caption)
-                        Text(String(format: "%.1fp", store.evShare(relic, .radiant))).font(.title3.bold()).monospacedDigit()
+                        Text("\(refinement.label), squad \(squad)").font(.caption)
+                        Text(String(format: "%.1fp", RelicPlanner.value(relic, refinement, squad: squad, ducats: false, ctx: ctx)))
+                            .font(.title3.bold()).monospacedDigit()
                             .foregroundStyle(.yellow)
-                        Text(String(format: "%.0f duc", store.evShareDucats(relic, .radiant)))
+                        Text(String(format: "%.0f duc", RelicPlanner.value(relic, refinement, squad: squad, ducats: true, ctx: ctx)))
                             .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
+                Text(String(format: "Refining Intact → Radiant (100 Void Traces) adds %.1fp or %.0f ducats at squad %d.",
+                            RelicPlanner.upgradeGainPer100Traces(relic, squad: squad, ducats: false, ctx: ctx),
+                            RelicPlanner.upgradeGainPer100Traces(relic, squad: squad, ducats: true, ctx: ctx), squad))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Average value per crack is one player alone. The squad value assumes everyone cracks this relic and you take the best reward. Prices are warframe.market averages from the WFInfo feed.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
 
                 Divider()
                 HStack {

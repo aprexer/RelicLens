@@ -56,7 +56,7 @@ Settled decisions and why they were made, so nobody (person or agent) has to red
 
 ### D-009 · Source installs update by fast-forward only
 *2026-12-19 · accepted*
-- **Decision:** for a git checkout, the updater only fast-forwards a clean `main` whose origin is `Aprexer/RelicLens`. It refuses uncommitted changes, other branches and forks. ZIP-of-source installs get the release tarball, which replaces the source files.
+- **Decision:** for a git checkout, the updater only fast-forwards a clean `main` whose origin is `aprexer/RelicLens`. It refuses uncommitted changes, other branches and forks. ZIP-of-source installs get the release tarball, which replaces the source files.
 - **Why:** never destroy a developer's local work.
 - **In practice:** developers update their own checkouts with git.
 
@@ -77,6 +77,12 @@ Settled decisions and why they were made, so nobody (person or agent) has to red
 - **Decision:** Mastery progress is recorded by reading the in-game **Profile → Equipment** grid with Vision OCR (and manual toggles), never by calling `api.warframe.com/cdn/getProfileViewingData.php`.
 - **Why:** DE has no official public profile API. The CDN script used by web profile viewers is undocumented, needs an internal hex account ID, and enforces aggressive IP blocks that can temporarily lock players out of logging into Warframe.
 - **In practice:** keep Mastery local and screen-based (rule 3).
+
+### D-014 · Relic value model is documented and matches AlecaFrame's
+*2026-12-20 · accepted*
+- **Decision:** a relic's value at squad size N is the expected best reward among N cracks, worked out separately for plat and ducats, using the published refinement odds normalised to 100%. Solo (N = 1) is the plain average. "Chance of at least one" is 1 − (1 − p)^N. Plat prices are the WFInfo feed's `custom_avg` (warframe.market average), and ducats come from the WFInfo item feed. Upgrade value is Radiant minus Intact per 100 Void Traces.
+- **Why:** it reproduces AlecaFrame's Relic Planner numbers exactly (Neo K7: 8p / 46 ducats at Exceptional, squad 4), and AlecaFrame never says which price it uses. Saying so in the app is a reason to trust RelicLens.
+- **In practice:** the maths lives in `Sources/RelicPlanner.swift` with tests. Change the price source only with a new decision, and update the Relics tab text if you do.
 
 ### D-013 · WFCD public feeds for relic drop locations and equipment catalogues
 *2026-12-19 · accepted*

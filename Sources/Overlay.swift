@@ -11,15 +11,16 @@ let aboveFullscreenLevel = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()
 /// A transparent, click-through window drawn on top of the game. It never sends anything
 /// to Warframe; it's just a picture floating above it.
 @MainActor
-final class OverlayController {
+final class OverlayController: ObservableObject {
     static let shared = OverlayController()
 
-    enum Mode { case none, rewards, relics, riven, syncHUD, message }
+    enum Mode { case none, rewards, relics, riven, message }
 
     private var panel: NSPanel?
     private var host: NSHostingView<AnyView>?
     private var generation = 0
-    private(set) var mode: Mode = .none
+    @Published private(set) var mode: Mode = .none
+    @Published private(set) var activeSummary: String = ""
 
     static func appKitRect(_ cg: CGRect) -> NSRect {
         let mainHeight = NSScreen.screens.first?.frame.height ?? cg.maxY
@@ -28,36 +29,36 @@ final class OverlayController {
 
     func show(matches: [RewardMatch], mode pickMode: PickMode = .best, ducatPlatWarn: Double = 25,
               frame cg: CGRect, seconds: Double) {
+        activeSummary = "\(matches.count) reward\(matches.count == 1 ? "" : "s") priced (\(pickMode.short))"
         let view = OverlayView(matches: matches, pickMode: pickMode, ducatPlatWarn: ducatPlatWarn)
         present(AnyView(view), in: Self.appKitRect(cg), seconds: seconds, mode: .rewards)
     }
 
     /// Relic labels. `seconds == nil` keeps them up until the live scanner removes them.
     func showRelics(grid: [RelicSpot], selected: RelicDetailInfo?, frame cg: CGRect, showDetail: Bool, seconds: Double?) {
+        activeSummary = "\(grid.count) relic\(grid.count == 1 ? "" : "s") labelled"
         let view = AnyView(RelicOverlayView(spots: grid, detail: showDetail ? selected : nil))
         present(view, in: Self.appKitRect(cg), seconds: seconds, mode: .relics)
     }
 
     func showRiven(primary: RivenGradeReport, candidate: RivenGradeReport?, valuation: RivenValuation?,
                    frame cg: CGRect, seconds: Double) {
+        activeSummary = candidate == nil
+            ? "\(primary.weaponName) Riven (Grade \(primary.overallGrade))"
+            : "\(primary.weaponName) Reroll (\(primary.overallGrade) → \(candidate!.overallGrade))"
         let view = AnyView(RivenOverlayView(primary: primary, candidate: candidate, valuation: valuation))
         present(view, in: Self.appKitRect(cg), seconds: seconds, mode: .riven)
     }
 
     func showMessage(_ text: String, seconds: Double) {
-        let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let rect = NSRect(x: screen.midX - 300, y: screen.maxY - 130, width: 600, height: 74)
+        let targetScreen = NSScreen.main ?? NSScreen.screens.first
+        let screen = targetScreen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let topClearance = StatusHUDController.topSafeOffset(for: targetScreen)
+        let toastHeight: CGFloat = 68
+        // Sit below the notch/menu bar AND below the persistent top Status HUD bar so toasts never collide.
+        let y = screen.maxY - topClearance - StatusHUDController.hudHeight - 12 - toastHeight
+        let rect = NSRect(x: screen.midX - 310, y: y, width: 620, height: toastHeight)
         present(AnyView(MessageView(text: text)), in: rect, seconds: seconds, mode: .message)
-    }
-
-    func showSyncHUD(_ text: String) {
-        let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let rect = NSRect(x: screen.midX - 340, y: screen.maxY - 88, width: 680, height: 54)
-        present(AnyView(SyncHUDView(text: text)), in: rect, seconds: nil, mode: .syncHUD)
-    }
-
-    func hideSyncHUD() {
-        if mode == .syncHUD { hide() }
     }
 
     func hide() {
@@ -66,6 +67,7 @@ final class OverlayController {
         panel = nil
         host = nil
         mode = .none
+        activeSummary = ""
     }
 
     func hideRelics() {
@@ -454,7 +456,7 @@ struct RivenOverlayView: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.90)))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.purple.opacity(0.7), lineWidth: 2))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, 46)
+        .padding(.top, 56)
     }
 }
 
@@ -501,21 +503,167 @@ struct MessageView: View {
     }
 }
 
-struct SyncHUDView: View {
-    let text: String
+// MARK: - Persistent Top Status HUD Bar (toggle with Control-Option-H)
+
+/// A lightweight, click-through status bar pinned at the top-center over Warframe.
+/// Shows what RelicLens is doing right now (ready, scanning, relic picker, Live Sync,
+/// pending trade confirmations) plus the keybind cheat-sheet, and hides automatically
+/// when you switch away from Warframe (or whenever toggled off with Control-Option-H).
+@MainActor
+final class StatusHUDController {
+    static let shared = StatusHUDController()
+    static let hudHeight: CGFloat = 52
+
+    private var panel: NSPanel?
+    private var appObserver: NSObjectProtocol?
+
+    /// Vertical inset from the very top edge of `screen.frame` so the bar always sits
+    /// cleanly below a MacBook camera notch (`safeAreaInsets.top`) and any visible menu bar.
+    static func topSafeOffset(for screen: NSScreen?) -> CGFloat {
+        guard let screen else { return 54 }
+        let notch = screen.safeAreaInsets.top
+        let menuBar = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+        return max(notch, menuBar) + 14
+    }
+
+    func start() {
+        if appObserver == nil {
+            appObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in StatusHUDController.shared.updateVisibility() }
+            }
+        }
+        updateVisibility()
+    }
+
+    func updateVisibility() {
+        let e = Engine.shared
+        let shouldShow = (e.showStatusHUD || e.liveSyncMode != .off) && Engine.isWarframeFrontmost()
+        guard shouldShow else {
+            panel?.orderOut(nil)
+            return
+        }
+
+        let targetScreen = NSScreen.main ?? NSScreen.screens.first
+        let screen = targetScreen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let width: CGFloat = min(820, screen.width - 120)
+        let height = Self.hudHeight
+        let topOffset = Self.topSafeOffset(for: targetScreen)
+        let rect = NSRect(x: screen.midX - width / 2, y: screen.maxY - topOffset - height, width: width, height: height)
+
+        if panel == nil {
+            let p = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = false
+            p.level = aboveFullscreenLevel
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            p.ignoresMouseEvents = true
+            p.hidesOnDeactivate = false
+            p.contentView = NSHostingView(rootView: StatusHUDView())
+            panel = p
+        }
+        if panel?.frame != rect {
+            panel?.setFrame(rect, display: true)
+        }
+        panel?.orderFrontRegardless()
+    }
+}
+
+struct StatusHUDView: View {
+    @ObservedObject private var engine = Engine.shared
+    @ObservedObject private var overlay = OverlayController.shared
+    @ObservedObject private var store = DataStore.shared
+    @ObservedObject private var trades = TradeStore.shared
+
+    private var indicator: (color: Color, headline: String, detail: String) {
+        if engine.liveSyncMode == .profileAuto {
+            let detail = engine.liveSyncStatus.isEmpty
+                ? "Scroll Show Profile → Equipment (skips grey tiles automatically)"
+                : engine.liveSyncStatus
+            return (.green, "LIVE PROFILE SYNC", detail)
+        }
+        if engine.liveSyncMode == .inventoryParts {
+            let detail = engine.liveSyncStatus.isEmpty
+                ? "Scroll Inventory → Prime Parts or Void Relics"
+                : engine.liveSyncStatus
+            return (.green, "LIVE INVENTORY SYNC", detail)
+        }
+        if engine.isScanning {
+            return (.cyan, "SCANNING SCREEN…", "Reading Warframe window with Vision OCR")
+        }
+        if !engine.hasScreenAccess {
+            return (.orange, "NO SCREEN ACCESS", "Allow Screen Recording in System Settings, then reopen RelicLens")
+        }
+        switch overlay.mode {
+        case .rewards:
+            return (.yellow, "REWARD SCREEN", overlay.activeSummary)
+        case .relics:
+            return (.green, "RELIC PICKER", "\(overlay.activeSummary) · Mode: \(engine.pickMode.short)")
+        case .riven:
+            return (.purple, "RIVEN OVERLAY", overlay.activeSummary)
+        case .none, .message:
+            let watching = engine.watchStatus.hasPrefix("Watching")
+            let headline = watching ? "RelicLens Ready" : "Waiting for Warframe Log"
+            let dot: Color = watching ? .green : .orange
+            let relicText = engine.liveRelics ? "Relics: Auto (\(engine.pickMode.short))" : "Relics: Manual"
+            let rewardText = engine.autoScan ? "Rewards: Auto" : "Rewards: Manual"
+            let priceNote = store.relics.isEmpty ? " · Loading prices…" : ""
+            return (dot, headline, "\(relicText) · \(rewardText)\(priceNote)")
+        }
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
-            Circle().fill(Color.green).frame(width: 9, height: 9)
-            Text(text)
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+        let state = indicator
+        let pendingTrades = trades.unconfirmedTrades.count + trades.pendingConfirmations.count
+        let borderColor: Color = engine.liveSyncMode != .off ? .green.opacity(0.85) : state.color.opacity(0.45)
+
+        VStack(spacing: 2) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(state.color)
+                    .frame(width: 8, height: 8)
+                Text(state.headline)
+                    .font(.system(size: 11.5, weight: .heavy))
+                    .foregroundStyle(.white)
+                Text("·")
+                    .foregroundStyle(.white.opacity(0.45))
+                Text(state.detail)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if pendingTrades > 0 {
+                    Text("\(pendingTrades) trade\(pendingTrades == 1 ? "" : "s") to confirm")
+                        .font(.system(size: 9.5, weight: .heavy))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.orange))
+                }
+            }
+
+            HStack(spacing: 10) {
+                Text("⌃⌥R Scan now")
+                Text("·")
+                Text("⌃⌥O Panel")
+                Text("·")
+                Text("⌃⌥H Hide HUD")
+                if engine.liveSyncMode != .off {
+                    Text("·")
+                    Text("⌃⌥O → Stop Live Sync").foregroundStyle(.green.opacity(0.9))
+                }
+            }
+            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.58))
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Capsule().fill(Color.black.opacity(0.88)))
-        .overlay(Capsule().stroke(Color.green.opacity(0.75), lineWidth: 1.5))
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.82)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(borderColor, lineWidth: engine.liveSyncMode != .off ? 1.5 : 1))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

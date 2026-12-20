@@ -713,14 +713,7 @@ final class DataStore: ObservableObject {
     }
 
     private func expectedBestOfSquad(outcomes: [(v: Double, p: Double)], players: Int) -> Double {
-        var cum = 0.0, prevPow = 0.0, e = 0.0
-        for o in outcomes {
-            cum += o.p
-            let pw = pow(min(cum, 1), Double(players))
-            e += o.v * (pw - prevPow)
-            prevPow = pw
-        }
-        return e
+        RelicPlanner.expectedBest(outcomes, squad: players)
     }
 
     func relicPrice(_ r: Relic) -> Double? {

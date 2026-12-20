@@ -23,6 +23,26 @@ Shared version of this plan (with diagrams): https://claude.ai/artifact/Bm5z9BDe
 | Foundry helper / crafting trees | Unlocks, missing parts | Needs full inventory: screen scan of Foundry/Arsenal, or manual entry | 6 |
 | Mastery helper | What raises your MR | DE's public profile data (needs checking) or the scanned inventory | 6 |
 
+## AlecaFrame parity, from its docs (2026-12-20)
+
+A field-by-field read of AlecaFrame's 23 docs pages found that its edge is Overwolf's inventory feed, not its interface. Most of what's left is interface and maths that RelicLens can match within the fair-play rules. Tasks T-023 to T-031 track it.
+
+| AlecaFrame | RelicLens now | Gap | Task |
+|---|---|---|---|
+| Relic Planner: squad size, refinement, 7 sorts, filters, "at least one" odds | Done (squad 1–4, refinement, 7 sorts, 4 filters, odds per drop) | Favourites, export to an overlay | T-023 |
+| Relic Recommendation overlay | Labels every visible relic | Ranked list of your best relics in the fissure's era | T-024 |
+| Relic Rewards overlay | Plat, ducats, OWNED / NEED | Set price, owned/needed per part, mastered and vaulted marks | T-025 |
+| Warframe.Market tab | Orders, edit, Sold 1, sign-in | "!" owned-vs-listed check, lowest price per order, total listed value, bulk show/hide/delete | T-026 |
+| Inventory tab | Scanned list, sets, CSV | Filters, WTS/WTB per item, plat/ducat totals | T-027 |
+| Foundry | Catalogue, crafting trees | Filters, credit and build-time totals | T-028 |
+| Mastery Helper | Rank-up advisor, Missing Primes | Completion odds from owned relics | T-029 |
+| Stats | Currency chart, trade log | CSV/JSON export | T-030 |
+| Relic Inventory API | — | Optional import from AlecaFrame users' public token | T-031 (decision) |
+
+**Where RelicLens already leads:** the value model is documented (D-014), all analytics are free, detected trades wait until they complete, and listing changes always ask first.
+
+**Ruled out:** Overwolf's inventory feed and the Linux ProtonHax route (D-002, D-003), and anything that needs input into the game, such as AlecaFrame's Ctrl+Tab overlay interaction. RelicLens overlays stay click-through, and interaction happens in the panel.
+
 ## Phases
 
 | Phase | Ships | Gate |

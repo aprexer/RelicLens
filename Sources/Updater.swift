@@ -3,7 +3,7 @@ import AppKit
 
 // Keeps RelicLens up to date from its GitHub Releases.
 //
-// Checking: asks GitHub for the latest published release of Aprexer/RelicLens (drafts and
+// Checking: asks GitHub for the latest published release of aprexer/RelicLens (drafts and
 // pre-releases are ignored) and compares its tag with this app's version.
 //
 // Installing (only when the user clicks Update):
@@ -348,7 +348,7 @@ enum UpdateInstaller {
 @MainActor
 final class Updater: ObservableObject {
     static let shared = Updater()
-    static let repo = "Aprexer/RelicLens"
+    static let repo = "aprexer/RelicLens"
 
     enum Phase: Equatable {
         case idle, checking, upToDate, noReleases, available

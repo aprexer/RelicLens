@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 mkdir -p build/tests
 
 LOGIC_FILES=()
-for f in Recognition.swift DataStore.swift Updater.swift Market.swift Inventory.swift Trades.swift Rivens.swift Foundry.swift; do
+for f in Recognition.swift DataStore.swift Updater.swift Market.swift Inventory.swift Trades.swift Rivens.swift Foundry.swift RelicPlanner.swift; do
   if [ -f "Sources/$f" ]; then
     LOGIC_FILES+=("Sources/$f")
   fi

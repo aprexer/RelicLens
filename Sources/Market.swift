@@ -388,18 +388,35 @@ final class MarketStore: ObservableObject {
     // MARK: Public Read (No Auth Required)
 
     func topOrders(for itemName: String, forceRefresh: Bool = false) async throws -> TopOrdersResult {
-        let slug = PriceRow.marketSlug(for: itemName)
-        if !forceRefresh, let cached = topCache[slug], Date().timeIntervalSince(cached.fetchedAt) < topCacheTTL {
+        let primarySlug = PriceRow.marketSlug(for: itemName)
+        if !forceRefresh, let cached = topCache[primarySlug], Date().timeIntervalSince(cached.fetchedAt) < topCacheTTL {
             return cached
         }
-        let data = try await request(path: "/orders/item/\(slug)/top", authenticated: false)
-        let parsed = try MarketParser.parseTopOrders(data, slug: slug)
-        topCache[slug] = parsed
-        // Let AlertStore evaluate live lowest sell price too if any alert watches this item.
-        if let lowestSell = parsed.sell.first?.platinum {
-            AlertStore.shared.evaluateSingle(itemName: itemName, plat: Double(lowestSell))
+        var candidates = [primarySlug]
+        if primarySlug.hasSuffix("_blueprint") {
+            candidates.append(String(primarySlug.dropLast("_blueprint".count)))
+        } else if !primarySlug.hasSuffix("_set") {
+            candidates.append(primarySlug + "_blueprint")
         }
-        return parsed
+
+        var lastError: Error?
+        for slug in candidates {
+            do {
+                let data = try await request(path: "/orders/item/\(slug)/top", authenticated: false)
+                let parsed = try MarketParser.parseTopOrders(data, slug: slug)
+                topCache[primarySlug] = parsed
+                topCache[slug] = parsed
+                // Let AlertStore evaluate live lowest sell price too if any alert watches this item.
+                if let lowestSell = parsed.sell.first?.platinum {
+                    AlertStore.shared.evaluateSingle(itemName: itemName, plat: Double(lowestSell))
+                }
+                return parsed
+            } catch let err as MarketError where err.status == 404 {
+                lastError = err
+                continue
+            }
+        }
+        throw lastError ?? MarketError("Couldn't find \(itemName) on warframe.market.")
     }
 
     func suggestListingPrice(for itemName: String) async -> (suggested: Int, lowestSell: Int?, highestBuy: Int?) {

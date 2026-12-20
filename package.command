@@ -1,7 +1,7 @@
 #!/bin/bash
 # Packages RelicLens as a ready-to-run app for a GitHub Release.
 #
-#   ./package.command              builds dist/RelicLens.app, dist/RelicLens.dmg and dist/RelicLens.zip
+#   ./package.command              builds dist/RelicLens.dmg and dist/RelicLens.zip (removes intermediate dist/RelicLens.app)
 #   ./package.command --upload     also attaches the DMG and zip to the GitHub Release
 #                                  whose tag matches Info.plist (needs the gh CLI)
 #
@@ -86,6 +86,7 @@ fi
 hdiutil verify -quiet "$DMG"
 
 lipo -info "$APP/Contents/MacOS/$APP_NAME"
+rm -rf "$APP"
 echo "== Built $DMG ($(du -h "$DMG" | cut -f1 | tr -d ' ')) and $ZIP ($(du -h "$ZIP" | cut -f1 | tr -d ' '))"
 
 if [ "$1" = "--upload" ]; then

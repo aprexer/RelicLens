@@ -51,9 +51,11 @@ It triggers automatically when the reward screen opens. You can also press **Con
 ### Relic browser
 - Search by relic (`Axi A1`), by item (`Nikana Prime`), or by mission (`Apollo`) to see matching relics.
 - See each relic's six drops with rarity, owned count, plat, ducats and trade volume.
-- See the **average plat and ducats per crack** for Intact, Exceptional, Flawless and Radiant, plus the **Radshare value**.
+- See the **average plat and ducats per crack** for Intact, Exceptional, Flawless and Radiant, plus the value for your chosen **squad size** (1–4) and refinement. Squad value is the expected best reward when everyone cracks the same relic.
+- See each drop's **chance of at least one copy** across your squad, and how much refining to Radiant adds per 100 Void Traces.
 - See **Where to farm** drop chances across Star Chart missions, Sanctuary Onslaught, bounties, Void Storms and Kuva Siphons.
-- Sort relics by plat or ducats, and hide vaulted relics.
+- Sort relics by plat value, ducat value, missing items (best for Mastery), best to upgrade, amount owned or name. Filter to relics you own, 10+ copies, unvaulted, or relics with Prime parts you still need.
+- Prices are warframe.market averages from the WFInfo feed.
 
 ### Live market orders & price alerts
 - Search any prime part, relic or set in the **Prices** tab.
@@ -91,6 +93,9 @@ Press **Control-Option-O** to show or hide the RelicLens panel. It floats above 
 - **Last scan**: what was read from the screen last time, for troubleshooting
 - **About**: fair-play summary and updates
 
+### Persistent top status HUD bar
+A compact, click-through bar floats at the top center of Warframe so you always know what RelicLens is doing at a glance — whether it's ready and watching, scanning the screen, running Live Sync (with live item counts), showing a reward/relic/riven overlay, or waiting on trade confirmations — alongside a one-line hotkey cheat-sheet so you never forget the shortcuts. Press **Control-Option-H** (or use the toggle in the ◆ menu or **Overlay** tab) to hide or show it at any time.
+
 ### Menu bar app
 RelicLens lives in the menu bar (◆) and stays out of the way while you play. The panel opens when RelicLens starts, and again if you open the app while it's already running.
 
@@ -100,6 +105,7 @@ RelicLens lives in the menu bar (◆) and stays out of the way while you play. T
 |---|---|
 | **Control-Option-R** | Scan the screen now (reward screen or relic screen) |
 | **Control-Option-O** | Show or hide the control panel |
+| **Control-Option-H** | Show or hide the top status HUD bar |
 
 ---
 
@@ -142,7 +148,7 @@ Digital Extremes' third-party software policy still says to use any third-party 
 If you'd rather build from the source code, it takes about 30 seconds:
 
 ```bash
-git clone https://github.com/Aprexer/RelicLens.git
+git clone https://github.com/aprexer/RelicLens.git
 cd RelicLens
 ./build.command
 ```
@@ -225,7 +231,7 @@ Price data is cached in `~/Library/Application Support/RelicLens/`. The last scr
 - **Masterable equipment and crafting trees:** WFCD's public [`warframe-items`](https://github.com/WFCD/warframe-items) category JSONs (`raw.githubusercontent.com/WFCD/warframe-items/master/data/json/*.json`).
 - **Live orders, listings, riven auctions and localized item names:** [warframe.market](https://warframe.market)'s public API (`api.warframe.market/v2/orders/item/{slug}/top`, `/v2/items`, `/v2/riven/weapons`, `/v2/riven/attributes`, `/v1/auctions/search`, and authenticated `/v2/me`, `/v2/orders/my`, `/v2/order` only when you sign in).
 - **Relic drop chances:** the standard per-item chances for each refinement level (for example, Radiant: rare 10%, each uncommon 20%, each common 16.67%).
-- **Updates:** RelicLens asks GitHub's public API for the latest release of `Aprexer/RelicLens`. Nothing about you or your game is sent.
+- **Updates:** RelicLens asks GitHub's public API for the latest release of `aprexer/RelicLens`. Nothing about you or your game is sent.
 
 Market prices are averages and can be manipulated on low-volume items. Check live orders before a big trade.
 
@@ -265,7 +271,7 @@ Contributions are welcome, from people and from AI coding agents. Start with [`C
 
 ## License
 
-Copyright © 2026 **Aprexer**
+Copyright © 2026 **aprexer**
 
 RelicLens is free software, released under the **[GNU General Public License v3.0](LICENSE)**. You can use, study, share and modify it. If you distribute it or a modified version, you must keep it open source under the same license and keep this copyright notice.
 

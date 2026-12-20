@@ -56,7 +56,7 @@ struct MasteryEquipment: Codable, Hashable, Sendable, Identifiable {
 
     var xpPerRank: Int {
         switch category {
-        case "Warframes", "Archwing", "Sentinels", "Pets", "Companions":
+        case "Warframes", "Archwing", "Sentinels", "Pets", "Companions", "K-Drives", "Railjack":
             return 200
         default:
             return 100
@@ -72,6 +72,7 @@ struct MasteryRankProgress: Equatable, Sendable {
     let nextRankLabel: String   // e.g. "MR 19"
     let earnedXP: Int
     let equipmentXP: Int
+    let bonusXP: Int            // Star Chart + Steel Path + Railjack/Drifter Intrinsics XP
     let totalAvailableXP: Int
     let xpIntoCurrentRank: Int
     let xpNeededForNextRank: Int
@@ -182,6 +183,12 @@ enum MasteryMath {
         return (r, label, nextLabel, safeXP - floorXP, nextXP - floorXP)
     }
 
+    /// Items mistakenly tagged `masterable: false` in WFCD's category JSONs even though Warframe
+    /// awards Mastery XP for them and shows them in Show Profile → Equipment.
+    private static let forceMasterableNames: Set<String> = [
+        "Venari", "Venari Prime"
+    ]
+
     /// Parses one WFCD `warframe-items` category JSON file into masterable equipment entries.
     static func parseCategoryJSON(_ data: Data, categoryLabel: String) -> [MasteryEquipment] {
         guard let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
@@ -190,7 +197,7 @@ enum MasteryMath {
         var out: [MasteryEquipment] = []
         for item in arr {
             guard let name = item["name"] as? String, !name.isEmpty else { continue }
-            if let masterable = item["masterable"] as? Bool, !masterable { continue }
+            if let masterable = item["masterable"] as? Bool, !masterable, !forceMasterableNames.contains(name) { continue }
             if name.hasPrefix("<") { continue }
 
             let uName = (item["uniqueName"] as? String) ?? ""
@@ -294,7 +301,61 @@ enum MasteryMath {
         "Amesha", "Itzal", "Elytron"
     ]
 
-    private static func isRank40Equipment(_ name: String) -> Bool {
+    /// Extracts masterable K-Drives, Kitguns (Solaris + Deimos), and Operator Amp Prisms from
+    /// WFCD's `Misc.json`, normalizing `Mote Prism` to `Mote Amp` to match Show Profile → Equipment.
+    static func parseMiscMasterableJSON(_ data: Data) -> [MasteryEquipment] {
+        guard let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            return []
+        }
+        let deimosKitguns: Set<String> = ["Sporelacer", "Vermisplicer"]
+        var out: [MasteryEquipment] = []
+        var seen = Set<String>()
+
+        for item in arr {
+            guard let rawName = item["name"] as? String, !rawName.isEmpty, !rawName.hasPrefix("<") else { continue }
+            let type = (item["type"] as? String) ?? ""
+            let masterable = (item["masterable"] as? Bool) ?? false
+
+            let resolvedName: String
+            let categoryLabel: String
+
+            if type == "K-Drive Component" && masterable {
+                resolvedName = rawName
+                categoryLabel = "K-Drives"
+            } else if (type == "Kitgun Component" && masterable) || deimosKitguns.contains(rawName) {
+                resolvedName = rawName
+                categoryLabel = "Kitguns"
+            } else if type == "Amp" && rawName.hasSuffix(" Prism") {
+                resolvedName = rawName == "Mote Prism" ? "Mote Amp" : rawName
+                categoryLabel = "Amps"
+            } else {
+                continue
+            }
+
+            guard seen.insert(resolvedName).inserted else { continue }
+            let uName = (item["uniqueName"] as? String) ?? ""
+            let mr = (item["masteryReq"] as? Int) ?? ((item["masteryReq"] as? NSNumber)?.intValue ?? 0)
+            let buildPrice = (item["buildPrice"] as? Int) ?? (item["buildPrice"] as? NSNumber)?.intValue
+            let wiki = (item["wikiaUrl"] as? String)
+                ?? "https://wiki.warframe.com/w/\(resolvedName.replacingOccurrences(of: " ", with: "_"))"
+            out.append(MasteryEquipment(uniqueName: uName,
+                                        name: resolvedName,
+                                        category: categoryLabel,
+                                        masteryReq: mr,
+                                        maxRank: 30,
+                                        buildPrice: buildPrice,
+                                        bpCost: nil,
+                                        buildTimeSeconds: nil,
+                                        isPrime: false,
+                                        vaulted: false,
+                                        clanLab: nil,
+                                        wikiURL: wiki,
+                                        components: []))
+        }
+        return out
+    }
+
+    static func isRank40Equipment(_ name: String) -> Bool {
         name == "Paracesis"
             || name.hasPrefix("Kuva ")
             || name.hasPrefix("Tenet ")
@@ -377,8 +438,22 @@ final class FoundryStore: ObservableObject {
             }
         }
     }
+    /// Extra Mastery XP from non-equipment sources (Star Chart, Steel Path, Railjack & Drifter Intrinsics).
+    /// Stored as an offset on top of Equipment XP so newly mastered gear keeps advancing your MR bar.
+    @Published var bonusMasteryXP: Int {
+        didSet {
+            let clamped = max(0, bonusMasteryXP)
+            if clamped > 0 {
+                UserDefaults.standard.set(clamped, forKey: "bonusMasteryXP")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "bonusMasteryXP")
+            }
+        }
+    }
     @Published private(set) var statusText = "Equipment: loading…"
     @Published private(set) var lastProfileScanCount = 0
+    @Published private(set) var profileCompletedCount: Int?
+    @Published private(set) var profileTotalCount: Int?
 
     private(set) var equipmentIndex: [IndexEntry] = []
     private let masteredURL: URL
@@ -394,6 +469,7 @@ final class FoundryStore: ObservableObject {
         ("Arch-Gun.json", "Arch-Gun"),
         ("Arch-Melee.json", "Arch-Melee"),
         ("Sentinels.json", "Sentinels"),
+        ("SentinelWeapons.json", "Sentinel Weapons"),
         ("Pets.json", "Pets")
     ]
 
@@ -405,6 +481,8 @@ final class FoundryStore: ObservableObject {
         self.cacheURL = dir.appendingPathComponent("equipment_catalogue.json")
         let savedXP = UserDefaults.standard.integer(forKey: "syncedTotalMasteryXP")
         self._overrideTotalXP = Published(initialValue: savedXP > 0 ? savedXP : nil)
+        let savedBonus = UserDefaults.standard.integer(forKey: "bonusMasteryXP")
+        self._bonusMasteryXP = Published(initialValue: max(0, savedBonus))
         loadLocal()
     }
 
@@ -452,7 +530,13 @@ final class FoundryStore: ObservableObject {
     }
 
     func refreshCatalogueIfNeeded(force: Bool = false) async {
-        if !force && catalogue.count > 250 { return }
+        let hasExtended = catalogue.contains { $0.category == "Sentinel Weapons" }
+            && catalogue.contains { $0.category == "Amps" }
+            && catalogue.contains { $0.category == "K-Drives" }
+            && catalogue.contains { $0.category == "Kitguns" }
+            && catalogue.contains { $0.name == "Venari" }
+            && catalogue.contains { $0.name == "Plexus" }
+        if !force && catalogue.count > 250 && hasExtended { return }
         var merged: [String: MasteryEquipment] = [:]
         for feed in Self.categoryFeeds {
             let url = URL(string: "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/json/\(feed.file)")!
@@ -467,6 +551,31 @@ final class FoundryStore: ObservableObject {
             for item in items where merged[item.name] == nil {
                 merged[item.name] = item
             }
+        }
+        // Also fetch K-Drives, Kitguns (Solaris + Deimos), and Operator Amp Prisms from Misc.json.
+        if let miscURL = URL(string: "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/json/Misc.json") {
+            var req = URLRequest(url: miscURL)
+            req.setValue(DataStore.userAgent, forHTTPHeaderField: "User-Agent")
+            req.timeoutInterval = 25
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200 {
+                let miscItems = await Task.detached(priority: .utility) {
+                    MasteryMath.parseMiscMasterableJSON(data)
+                }.value
+                for item in miscItems where merged[item.name] == nil {
+                    merged[item.name] = item
+                }
+            }
+        }
+        // Railjack Plexus awards 6,000 Mastery XP and appears in Show Profile → Equipment,
+        // even though it isn't listed as a masterable weapon in WFCD's category feeds.
+        if merged["Plexus"] == nil {
+            merged["Plexus"] = MasteryEquipment(name: "Plexus",
+                                                category: "Railjack",
+                                                masteryReq: 0,
+                                                maxRank: 30,
+                                                isPrime: false,
+                                                wikiURL: "https://wiki.warframe.com/w/Plexus")
         }
         guard !merged.isEmpty else { return }
         let resolved = MasteryMath.resolveCrossItemDependencies(Array(merged.values))
@@ -525,21 +634,60 @@ final class FoundryStore: ObservableObject {
         mastered.removeAll()
         partialRanks.removeAll()
         overrideTotalXP = nil
+        bonusMasteryXP = 0
+        profileCompletedCount = nil
+        profileTotalCount = nil
         saveMastered()
     }
 
-    func applyProfileHeader(_ header: ProfileHeaderReading) {
-        if let total = header.totalMasteryXP, total > 0 {
-            overrideTotalXP = total
-        } else if let mr = header.masteryRank, mr > 0 {
-            let floor = MasteryMath.xpRequired(forRank: mr)
-            if let next = header.xpToNextRank {
-                let nextFloor = MasteryMath.xpRequired(forRank: mr + 1)
-                let computed = max(floor, nextFloor - next)
-                overrideTotalXP = computed
-            } else if (overrideTotalXP ?? 0) < floor {
-                overrideTotalXP = floor
+    /// Syncs RelicLens with your actual in-game Mastery Rank (and optional "Next Rank in X XP"
+    /// from Warframe's Profile screen) by storing the Star Chart / Intrinsics XP offset so future
+    /// mastered items continue advancing your MR bar automatically.
+    func setInGameMastery(rank: Int, xpToNextRank: Int? = nil) {
+        let clampedRank = max(0, min(60, rank))
+        let floor = MasteryMath.xpRequired(forRank: clampedRank)
+        let targetTotal: Int
+        if let rem = xpToNextRank, rem > 0 {
+            let nextFloor = MasteryMath.xpRequired(forRank: clampedRank + 1)
+            targetTotal = max(floor, nextFloor - rem)
+        } else {
+            targetTotal = floor
+        }
+        let equipXP = currentEquipmentXP()
+        bonusMasteryXP = max(0, targetTotal - equipXP)
+        overrideTotalXP = targetTotal > equipXP + bonusMasteryXP ? targetTotal : nil
+    }
+
+    func setInGameTotalXP(_ totalXP: Int) {
+        let safe = max(0, totalXP)
+        let equipXP = currentEquipmentXP()
+        bonusMasteryXP = max(0, safe - equipXP)
+        overrideTotalXP = nil
+    }
+
+    private func currentEquipmentXP() -> Int {
+        var equipXP = 0
+        for eq in catalogue {
+            if mastered.contains(eq.name) {
+                equipXP += eq.masteryXP
+            } else if let r = partialRanks[eq.name], r > 0 {
+                equipXP += min(eq.maxRank, r) * eq.xpPerRank
             }
+        }
+        return equipXP
+    }
+
+    func applyProfileHeader(_ header: ProfileHeaderReading) {
+        if let c = header.completedCount, c > 0 {
+            profileCompletedCount = c
+        }
+        if let t = header.profileTotalCount, t > 0 {
+            profileTotalCount = t
+        }
+        if let total = header.totalMasteryXP, total > 0 {
+            setInGameTotalXP(total)
+        } else if let mr = header.masteryRank, mr > 0 {
+            setInGameMastery(rank: mr, xpToNextRank: header.xpToNextRank)
         }
     }
 
@@ -626,7 +774,8 @@ final class FoundryStore: ObservableObject {
             pMastered = primeIDs.filter { mastered.contains($0) }.count
         }
         let primesTotal = max(primeIDs.count, catalogue.filter(\.isPrime).count)
-        let effectiveXP = max(equipXP, overrideTotalXP ?? 0)
+        let effectiveXP = max(equipXP + bonusMasteryXP, overrideTotalXP ?? 0)
+        let bonusXP = max(0, effectiveXP - equipXP)
         let r = MasteryMath.rank(forXP: effectiveXP)
         let remaining = max(0, r.spanForNext - r.intoRank)
 
@@ -635,6 +784,7 @@ final class FoundryStore: ObservableObject {
                                    nextRankLabel: r.nextLabel,
                                    earnedXP: effectiveXP,
                                    equipmentXP: equipXP,
+                                   bonusXP: bonusXP,
                                    totalAvailableXP: total,
                                    xpIntoCurrentRank: r.intoRank,
                                    xpNeededForNextRank: r.spanForNext,

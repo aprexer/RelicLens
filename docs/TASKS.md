@@ -36,6 +36,15 @@ The shared to-do list for everyone working on RelicLens, people and AI agents al
 | T-020 | Community space (Discord or GitHub Discussions) | Community | P3 | open | maintainer | maintainer | |
 | T-021 | Drop "early release" from the README | Release | P3 | open | maintainer | game, maintainer | T-002 |
 | T-022 | Foundry crafting trees and Profile Mastery helper | 6 | P3 | in review | Gemini · main · 2026-12-19 | game | T-008 |
+| T-023 | Relic Planner: squad size, refinement, 7 sorts, filters, "at least one" odds | Parity | P2 | in review | Claude Opus 5.5 · main · 2026-12-20 | | |
+| T-024 | Relic recommendation list on the relic selection screen | Parity | P2 | open | | game | T-023 |
+| T-025 | Reward cards: set price, owned/needed, mastered and vaulted marks, best pick | Parity | P2 | open | | game | |
+| T-026 | warframe.market order check: owned vs listed, total listed value, bulk actions | Parity | P2 | open | | | T-011 for writes |
+| T-027 | Inventory filters, WTS/WTB prices and plat/ducat totals | Parity | P2 | open | | | |
+| T-028 | Foundry filters and crafting-tree totals (credits, build time) | Parity | P3 | open | | | |
+| T-029 | Mastery helper: "from relics" completion odds and "with platinum" cheapest-first | Parity | P2 | open | | | T-023 |
+| T-030 | Export trades and currency history as CSV and JSON | Parity | P3 | open | | | |
+| T-031 | Import relics from AlecaFrame's public Relic Inventory API | Parity | P3 | blocked | maintainer | maintainer | decision |
 
 ## Details
 
@@ -110,3 +119,30 @@ Pick Discord or GitHub Discussions for Mac players to report results and ask que
 
 ### T-021 · Drop "early release" from the README (maintainer)
 Once T-002 passes and the maintainer has run several fissures without misreads.
+
+### T-023 · Relic Planner (AlecaFrame Relic Planner parity)
+Done in `Sources/RelicPlanner.swift`. The Relics tab has a squad size (1–4) and refinement picker, and these sorts: plat value, ducat value, missing items (best for MR), best to upgrade (plat or ducats per 100 Void Traces), amount owned and name. Filters: only owned, 10+ copies, hide vaulted, hide relics where every Prime part is owned or mastered. The relic detail shows each drop's chance of at least one copy for the squad. Value model in D-014. Tests reproduce AlecaFrame's Neo K7 numbers (8p / 46 ducats at Exceptional, squad 4).
+
+### T-024 · Relic recommendation list (AlecaFrame Relic Recommendation overlay)
+On the relic selection screen, show a small card with the top 5–8 relics you own in the fissure's era, ranked by the Relic Planner's current sort, refinement and squad. RelicLens already labels relics in place. This adds a ranked list for relics scrolled out of view. Use the existing Void Relics probe and relic grid counts. Never click or scroll for the player.
+
+### T-025 · Reward card details (AlecaFrame Relic Rewards overlay)
+Each reward card already shows plat, ducats and OWNED / NEED tags. Add the full set's plat price, owned/needed per part (`1/1`), a mastered mark (from `FoundryStore`), a vaulted mark, and highlight the best pick for the current mode. Mind the card height on small screens.
+
+### T-026 · warframe.market order check (AlecaFrame WFM tab)
+Read-only parts need nothing new: flag listings whose quantity is more than you own in the scanned inventory (AlecaFrame's "!"), show the lowest sell price next to each of your orders, and add a "Total listed value" footer. Parts that change listings need T-011 and a confirmation before each change: set quantity to owned, bulk show/hide, bulk delete.
+
+### T-027 · Inventory filters (AlecaFrame Inventory tab)
+Filters: minimum plat (5/10/15), more than one owned, vaulted, set complete, listing placed, mastered. Each row gets a WTS (lowest sell) and WTB (highest buy) price from the cached top orders, fetched only for visible rows so the rate limit holds. Footer: total plat and ducats for the current filters.
+
+### T-028 · Foundry filters and crafting totals (AlecaFrame Foundry)
+Filters: ready to build, enough mastery, used for crafting, favourite, vaulted. Crafting tree footer: blueprints needed, resources needed, total credits, minimum and maximum build time (WFCD `buildTime` per component).
+
+### T-029 · Mastery helper odds (AlecaFrame Mastery Helper)
+"From relics": for each unmastered Prime, the chance you get every missing part from the relics you own before they run out (exact per-part odds, solo, using the Relic Planner's refinement). Sort most likely first. "With platinum": the cost of the missing parts from live sell orders, cheapest first. Pure logic, so test it like `RelicPlanner`.
+
+### T-030 · Export trades and currency history
+A button in Trades & Stats that saves CSV and JSON files (trades plus the currency history) where the user chooses, through `NSSavePanel`. Local only.
+
+### T-031 · AlecaFrame Relic Inventory API import (maintainer decision)
+AlecaFrame documents a public, keyless API: a player who runs AlecaFrame on a Windows PC can make a relic-scoped public token, and `GET stats.alecaframe.com/api/stats/public/getRelicInventory?publicToken=…` returns a little-endian blob (`Uint32` count, then 9 bytes per relic: era, refinement, 3-character name, `Uint32` count). It isn't a DE API, so rule 3 doesn't forbid it, but it's a third-party endpoint that receives a token the user pastes. Few Mac players also run AlecaFrame on Windows. Decide whether it's worth a D-entry before building.

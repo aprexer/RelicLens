@@ -1145,6 +1145,7 @@ struct FoundryMasteryView: View {
     @State private var showSyncGuide = false
     @State private var showMROverridePopover = false
     @State private var mrInput = ""
+    @State private var nextRankXPInput = ""
     @State private var totalXPInput = ""
 
     var body: some View {
@@ -1163,24 +1164,34 @@ struct FoundryMasteryView: View {
                             .foregroundStyle(.yellow)
                         Text("→ \(prog.nextRankLabel) in \(prog.xpRemainingToNextRank.formatted()) XP")
                             .font(.callout.bold())
-                        Button("Set MR / XP…") {
+                        Button(prog.bonusXP == 0 && prog.masteredCount > 0 ? "Sync Real MR (+Intrinsics)…" : "Sync MR…") {
                             mrInput = prog.rank > 0 ? String(prog.rank) : ""
+                            nextRankXPInput = ""
                             totalXPInput = prog.earnedXP > 0 ? String(prog.earnedXP) : ""
                             showMROverridePopover.toggle()
                         }
                         .controlSize(.mini)
+                        .tint(prog.bonusXP == 0 && prog.masteredCount > 0 ? .orange : .accentColor)
                         .popover(isPresented: $showMROverridePopover) {
-                            MROverrideSheet(mrInput: $mrInput, totalXPInput: $totalXPInput)
-                                .frame(width: 340)
+                            MROverrideSheet(mrInput: $mrInput, nextRankXPInput: $nextRankXPInput, totalXPInput: $totalXPInput)
+                                .frame(width: 390)
                         }
                     }
                     HStack(spacing: 10) {
                         ProgressView(value: Double(prog.xpIntoCurrentRank), total: Double(max(1, prog.xpNeededForNextRank)))
-                            .frame(width: 220)
+                            .frame(width: 210)
                         let framesNeeded = Int(ceil(Double(prog.xpRemainingToNextRank) / 6_000.0))
                         let weapsNeeded = Int(ceil(Double(prog.xpRemainingToNextRank) / 3_000.0))
-                        Text("(~\(framesNeeded) Warframes or \(weapsNeeded) Weapons)")
-                            .font(.caption2).foregroundStyle(.secondary)
+                        if prog.bonusXP > 0 {
+                            Text("~\(framesNeeded) Frames / \(weapsNeeded) Weaps · +\(prog.bonusXP.formatted()) Star Chart/Intrinsics")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        } else if prog.masteredCount > 0 {
+                            Text("Equipment XP only (Star Chart & Intrinsics not added yet)")
+                                .font(.caption2).foregroundStyle(.orange)
+                        } else {
+                            Text("(~\(framesNeeded) Warframes or \(weapsNeeded) Weapons)")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
                     }
                 }
 
@@ -1254,38 +1265,63 @@ struct FoundryMasteryView: View {
 }
 
 private struct MROverrideSheet: View {
+    @EnvironmentObject var store: DataStore
     @ObservedObject private var foundry = FoundryStore.shared
     @Binding var mrInput: String
+    @Binding var nextRankXPInput: String
     @Binding var totalXPInput: String
+    @State private var note = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Match Your In-Game Mastery").font(.headline)
-            Text("Star Chart junctions and Railjack/Duviri Intrinsics add extra Mastery XP beyond equipment. Enter your current MR or exact Total Mastery XP from 'Show Profile' in Warframe.")
+        let prog = foundry.progress(using: store)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Sync Your Real In-Game Mastery Rank").font(.headline)
+            Text("Warframe's Equipment screen only lists gear XP. Star Chart nodes, Steel Path, Railjack Intrinsics (up to 75k XP) and Duviri Intrinsics (up to 60k XP) add extra XP on top.\n\nEnter your in-game MR and \"Next Rank in\" XP once — RelicLens stores that Star Chart/Intrinsics bonus so every future weapon or Warframe keeps advancing your MR bar automatically.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Text("Current MR:")
-                TextField("e.g. 16", text: $mrInput).textFieldStyle(.roundedBorder).frame(width: 70)
-                Button("Apply MR") {
-                    if let mr = Int(mrInput), (0...60).contains(mr) {
-                        foundry.overrideTotalXP = MasteryMath.xpRequired(forRank: mr)
+
+            HStack(spacing: 8) {
+                Text("Current MR:").frame(width: 110, alignment: .leading)
+                TextField("e.g. 25", text: $mrInput).textFieldStyle(.roundedBorder).frame(width: 72)
+                Text("(31 = LR 1)").font(.caption2).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Text("Next Rank in XP:").frame(width: 110, alignment: .leading)
+                TextField("optional, e.g. 42500", text: $nextRankXPInput).textFieldStyle(.roundedBorder).frame(width: 145)
+                Button("Sync MR") {
+                    if let mr = Int(mrInput.trimmingCharacters(in: .whitespaces)), (0...60).contains(mr) {
+                        let rem = Int(nextRankXPInput.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces))
+                        foundry.setInGameMastery(rank: mr, xpToNextRank: rem)
+                        note = "Synced! Star Chart/Intrinsics offset saved (+\(foundry.bonusMasteryXP.formatted()) XP)."
                     }
                 }
+                .buttonStyle(.borderedProminent)
             }
-            HStack {
-                Text("Or exact Total XP:")
-                TextField("e.g. 725000", text: $totalXPInput).textFieldStyle(.roundedBorder).frame(width: 110)
+
+            Divider()
+            HStack(spacing: 8) {
+                Text("Or Total XP:").frame(width: 110, alignment: .leading)
+                TextField("e.g. 1620000", text: $totalXPInput).textFieldStyle(.roundedBorder).frame(width: 145)
                 Button("Apply XP") {
-                    let clean = totalXPInput.replacingOccurrences(of: ",", with: "")
+                    let clean = totalXPInput.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
                     if let xp = Int(clean), xp >= 0 {
-                        foundry.overrideTotalXP = xp
+                        foundry.setInGameTotalXP(xp)
+                        note = "Synced! Star Chart/Intrinsics offset saved (+\(foundry.bonusMasteryXP.formatted()) XP)."
                     }
                 }
             }
-            if foundry.overrideTotalXP != nil {
+
+            Text("Equipment XP: \(prog.equipmentXP.formatted())  ·  Star Chart/Intrinsics bonus: +\(prog.bonusXP.formatted())  ·  Total: \(prog.earnedXP.formatted()) XP")
+                .font(.caption2).foregroundStyle(.secondary)
+
+            if !note.isEmpty {
+                Text(note).font(.caption).foregroundStyle(.green)
+            }
+            if foundry.bonusMasteryXP > 0 || foundry.overrideTotalXP != nil {
                 Button("Reset to Equipment-Only XP", role: .destructive) {
+                    foundry.bonusMasteryXP = 0
                     foundry.overrideTotalXP = nil
+                    note = "Cleared Star Chart/Intrinsics offset."
                 }
                 .controlSize(.small)
             }
@@ -1321,20 +1357,15 @@ private struct GuidedSyncDrawer: View {
                     // Step 1: Profile Mastery
                     VStack(alignment: .leading, spacing: 5) {
                         Text("1. Sync Mastered Items (Whole Profile)").font(.caption.bold())
-                        Text("In Warframe: **Esc → Show Profile → Equipment** → set Sort to **Progress**. Click below, scroll down through your Mastered rows, and click Stop before the grey unmastered items.")
+                        Text("In Warframe: **Esc → Show Profile → Equipment** (any sort order). Click below and scroll top to bottom — RelicLens only marks items with **MAX RANK** underneath and skips every grey tile automatically.")
                             .font(.caption2).foregroundStyle(.secondary)
                         HStack(spacing: 6) {
-                            Button(engine.liveSyncMode == .profileAllVisible ? "● Stop Sweep" : "Live Sweep (Sorted by Progress)") {
-                                engine.liveSyncMode = (engine.liveSyncMode == .profileAllVisible) ? .off : .profileAllVisible
-                            }
-                            .controlSize(.small)
-                            .buttonStyle(.borderedProminent)
-                            .tint(engine.liveSyncMode == .profileAllVisible ? .green : .accentColor)
-
-                            Button(engine.liveSyncMode == .profileAuto ? "● Stop Auto" : "Auto-Detect Bright") {
+                            Button(engine.liveSyncMode == .profileAuto ? "● Stop Profile Sync" : "Live Sync Profile (Skips Grey)") {
                                 engine.liveSyncMode = (engine.liveSyncMode == .profileAuto) ? .off : .profileAuto
                             }
                             .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                            .tint(engine.liveSyncMode == .profileAuto ? .green : .accentColor)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1396,7 +1427,9 @@ private struct GuidedSyncDrawer: View {
 
 private struct MissingPrimesTab: View {
     @EnvironmentObject var store: DataStore
+    @EnvironmentObject var engine: Engine
     @ObservedObject private var foundry = FoundryStore.shared
+    @ObservedObject private var inventory = InventoryStore.shared
     let rows: [PrimeProgressRow]
 
     @State private var query = ""
@@ -1461,6 +1494,24 @@ private struct MissingPrimesTab: View {
     var body: some View {
         let items = filtered
         VStack(alignment: .leading, spacing: 6) {
+            if inventory.counts.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "tray.and.arrow.down.fill").foregroundStyle(.cyan)
+                    Text("Want RelicLens to check off Prime parts you already own automatically? Open **Inventory → Prime Parts** in Warframe and click:")
+                        .font(.caption)
+                    Spacer()
+                    Button(engine.liveSyncMode == .inventoryParts ? "● Stop Inventory Sync" : "Live Sync Inventory") {
+                        engine.liveSyncMode = (engine.liveSyncMode == .inventoryParts) ? .off : .inventoryParts
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .tint(engine.liveSyncMode == .inventoryParts ? .green : .cyan)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.cyan.opacity(0.12)))
+                .padding(.horizontal, 12)
+            }
             HStack(spacing: 8) {
                 TextField("Search Prime or part (e.g. Wisp Prime, Nikana, Systems)…", text: $query)
                     .textFieldStyle(.roundedBorder)
@@ -1586,15 +1637,40 @@ private struct MissingPrimeDetailPane: View {
     @ObservedObject private var inventory = InventoryStore.shared
     let row: PrimeProgressRow
 
-    @State private var buyingPartName: String?
-    @State private var liveSellers: [MarketOrder] = []
-    @State private var loadingSellers = false
+    @State private var partOrders: [String: [MarketOrder]] = [:]
+    @State private var partSlugs: [String: String] = [:]
+    @State private var setOrders: [MarketOrder] = []
+    @State private var setSlug: String = ""
+    @State private var loadingLive = false
+    @State private var refreshNonce = 0
     @State private var copiedOrderID: String?
+    @State private var copiedBanner: String?
+
+    /// Live total plat to buy just the missing pieces using the cheapest online seller per part
+    /// (falls back to market avg while a part's live orders are still loading).
+    private var liveMissingPartsTotal: (plat: Double, allLive: Bool) {
+        var sum = 0.0
+        var allLive = true
+        for p in row.parts where p.missingCount > 0 {
+            if let low = partOrders[p.part.name]?.first?.platinum {
+                sum += Double(low * p.missingCount)
+            } else {
+                allLive = false
+                sum += p.missingPlatCost
+            }
+        }
+        return (sum, allLive)
+    }
 
     var body: some View {
+        let missingCount = row.parts.filter { $0.missingCount > 0 }.count
+        let liveMissing = liveMissingPartsTotal
+        let liveSetLow = setOrders.first?.platinum
+        let liveSetURL = URL(string: "https://warframe.market/items/\(setSlug.isEmpty ? PriceRow.marketSlug(for: row.primeSet.setMarketName) : setSlug)")!
+
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
+                HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(row.primeSet.id).font(.title2.bold())
@@ -1605,59 +1681,147 @@ private struct MissingPrimeDetailPane: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Button {
+                        refreshNonce += 1
+                    } label: {
+                        Label(loadingLive ? "Loading…" : "Refresh Sellers", systemImage: "arrow.clockwise")
+                    }
+                    .controlSize(.small)
+                    .disabled(loadingLive)
+
+                    Button {
+                        NSWorkspace.shared.open(liveSetURL)
+                    } label: {
+                        Label("warframe.market", systemImage: "arrow.up.right.square")
+                    }
+                    .controlSize(.small)
+
                     Button(row.isMastered ? "Mastered ✓" : "Mark Mastered") {
                         foundry.toggleMastered(row.primeSet.id)
                     }
+                    .controlSize(.small)
                     .buttonStyle(.borderedProminent)
                 }
 
-                // Cost Summary Box
+                // Live Cost Summary Box (Missing Parts vs Full Set — just like AlecaFrame)
                 HStack(spacing: 16) {
-                    VStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("Parts owned").font(.caption2).foregroundStyle(.secondary)
                         Text("\(row.ownedUnits) / \(row.requiredUnits)").font(.headline)
                     }
-                    VStack(alignment: .leading) {
-                        Text("Cost to finish missing").font(.caption2).foregroundStyle(.secondary)
-                        Text(row.isReadyToCraft ? "0 plat (Ready!)" : fmtPlat(row.platToFinish))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(liveMissing.allLive && missingCount > 0 ? "Buy missing parts (live)" : "Est. missing parts")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text(row.isReadyToCraft ? "0 plat (Ready!)" : fmtPlat(liveMissing.plat))
                             .font(.headline).foregroundStyle(row.isReadyToCraft ? .green : .yellow)
                     }
-                    VStack(alignment: .leading) {
-                        Text("Full Set price").font(.caption2).foregroundStyle(.secondary)
-                        Text(fmtPlat(row.fullSetPlat)).font(.headline)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(liveSetLow != nil ? "Buy full set (live)" : "Full Set avg")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text(liveSetLow.map { "\($0) plat" } ?? fmtPlat(row.fullSetPlat))
+                            .font(.headline)
+                    }
+                    Spacer()
+                    if !row.isReadyToCraft, let setP = liveSetLow, liveMissing.plat > 0 {
+                        let diff = Int((liveMissing.plat - Double(setP)).rounded())
+                        if diff >= 2 {
+                            Badge("FULL SET SAVES \(diff)p", .green)
+                        } else if diff <= -2 {
+                            Badge("BUYING PARTS SAVES \(-diff)p", .cyan)
+                        }
+                    }
+                    if loadingLive {
+                        ProgressView().controlSize(.small)
                     }
                 }
-                .padding(8)
+                .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.05)))
 
+                if let banner = copiedBanner {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Text(banner).font(.caption.bold()).foregroundStyle(.green)
+                        Spacer()
+                        Text("Switch to Warframe chat & press ⌘V").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.green.opacity(0.15)))
+                }
+
+                // Live Complete Set Sellers (shown when missing 2+ parts so you can compare & whisper in 1 click)
+                if missingCount >= 2 && !setOrders.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text("Live Complete Set Sellers (\(row.primeSet.setMarketName))")
+                                .font(.caption.bold())
+                            Spacer()
+                            Button("Open Set ↗") { NSWorkspace.shared.open(liveSetURL) }
+                                .controlSize(.mini)
+                        }
+                        ForEach(setOrders.prefix(3)) { o in
+                            LiveSellerRow(order: o,
+                                          itemName: row.primeSet.setMarketName,
+                                          isCopied: copiedOrderID == o.id) {
+                                copyWhisper(order: o, itemName: row.primeSet.setMarketName)
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.yellow.opacity(0.08)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.yellow.opacity(0.25), lineWidth: 1))
+                }
+
                 Divider()
-                Text("Part-by-Part Checklist & How to Get Missing Pieces").font(.subheadline.bold())
+                HStack {
+                    Text("Missing & Owned Parts — Live warframe.market Sellers").font(.subheadline.bold())
+                    Spacer()
+                    Text("Click Copy /w → paste in Warframe chat").font(.caption2).foregroundStyle(.secondary)
+                }
 
                 ForEach(row.parts) { p in
                     let done = p.missingCount == 0
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
+                    let sellers = partOrders[p.part.name] ?? []
+                    let pSlug = partSlugs[p.part.name] ?? PriceRow.marketSlug(for: p.part.name)
+                    let partURL = URL(string: "https://warframe.market/items/\(pSlug)")!
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
                             Image(systemName: done ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                                 .foregroundStyle(done ? .green : .orange)
                             Text(p.part.name).font(.callout.bold())
+                            if !done, let low = sellers.first?.platinum {
+                                Badge("LIVE \(low)p", .yellow)
+                            }
                             Spacer()
+                            if !done {
+                                Button("+1 Bought") {
+                                    inventory.adjustCount(by: 1, for: p.part.name)
+                                }
+                                .controlSize(.mini)
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
+                            }
                             Button("–") { inventory.adjustCount(by: -1, for: p.part.name) }.controlSize(.mini)
                             Text("\(p.ownedCount)/\(p.part.requiredCount)")
                                 .font(.callout.bold()).monospacedDigit()
                                 .foregroundStyle(done ? .green : .orange)
                             Button("+") { inventory.adjustCount(by: 1, for: p.part.name) }.controlSize(.mini)
+                            Button("↗") { NSWorkspace.shared.open(partURL) }
+                                .help("Open \(p.part.name) on warframe.market")
+                                .controlSize(.mini)
                         }
 
                         if !done {
-                            // 1. Owned Relics!
+                            // 1. Owned Relics
                             if !p.ownedRelics.isEmpty {
                                 let ownedDesc = p.ownedRelics.map { "\($0.relicID) (×\($0.ownedCount), \($0.rarity.label))" }.joined(separator: ", ")
                                 Text("🟢 Crack relics you ALREADY OWN: \(ownedDesc)")
                                     .font(.caption).foregroundStyle(.green)
                             }
 
-                            // 2. Unvaulted Relics + Top Mission to Farm!
+                            // 2. Unvaulted Relics + Top Mission to Farm
                             if !p.unvaultedRelics.isEmpty {
                                 Text("🪐 Unvaulted relics: \(p.unvaultedRelics.prefix(6).joined(separator: ", "))")
                                     .font(.caption)
@@ -1667,56 +1831,138 @@ private struct MissingPrimeDetailPane: View {
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                             } else if p.ownedRelics.isEmpty {
-                                Text("🔒 Vaulted part — trade with players or check Varzia's Prime Resurgence.")
+                                Text("🔒 Vaulted part — buy from a live seller below or check Varzia's Prime Resurgence.")
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
 
-                            // 3. Buy Missing Part Inline on warframe.market!
-                            HStack {
-                                Text("Market avg: \(fmtPlat(p.unitPlat))")
-                                    .font(.caption).foregroundStyle(.yellow)
-                                Button(buyingPartName == p.part.name ? "Refresh Sellers" : "Buy Missing Part (/w)…") {
-                                    Task { await loadSellers(for: p.part.name) }
-                                }
-                                .controlSize(.small)
-                            }
-
-                            if buyingPartName == p.part.name {
-                                if loadingSellers {
-                                    ProgressView().controlSize(.small)
-                                } else if liveSellers.isEmpty {
-                                    Text("No online sellers found right now.").font(.caption2).foregroundStyle(.secondary)
-                                } else {
-                                    ForEach(liveSellers.prefix(3)) { o in
-                                        HStack {
-                                            Text("\(o.platinum)p").font(.caption.bold()).foregroundStyle(.yellow).frame(width: 38, alignment: .leading)
-                                            Text("\(o.sellerName) (\(o.sellerStatus))").font(.caption)
-                                            Spacer()
-                                            Button(copiedOrderID == o.id ? "Copied /w!" : "Copy /w") {
-                                                copyToClipboard(o.whisperText(itemName: p.part.name))
-                                                copiedOrderID = o.id
-                                            }
-                                            .controlSize(.mini)
+                            // 3. Inline Live warframe.market Sellers (auto-loaded, 1-click Copy /w!)
+                            if sellers.isEmpty {
+                                HStack(spacing: 6) {
+                                    if loadingLive {
+                                        ProgressView().controlSize(.mini)
+                                        Text("Fetching live warframe.market sellers (avg \(fmtPlat(p.unitPlat)))…")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    } else {
+                                        Text("No online sellers right now (avg \(fmtPlat(p.unitPlat))).")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                        Button("Retry") {
+                                            Task { await loadSinglePart(p.part.name, force: true) }
                                         }
-                                        .padding(.leading, 12)
+                                        .controlSize(.mini)
                                     }
                                 }
+                            } else {
+                                VStack(spacing: 4) {
+                                    ForEach(sellers.prefix(5)) { o in
+                                        LiveSellerRow(order: o,
+                                                      itemName: p.part.name,
+                                                      isCopied: copiedOrderID == o.id) {
+                                            copyWhisper(order: o, itemName: p.part.name)
+                                        }
+                                    }
+                                }
+                                .padding(.top, 2)
                             }
                         }
                     }
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(done ? 0.03 : 0.06)))
+                    .padding(9)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(done ? 0.03 : 0.06)))
                 }
             }
             .padding(12)
         }
+        .task(id: "\(row.id)-\(refreshNonce)") {
+            await loadAllLiveSellers(force: refreshNonce > 0)
+        }
     }
 
-    private func loadSellers(for partName: String) async {
-        buyingPartName = partName
-        loadingSellers = true
-        liveSellers = (try? await MarketStore.shared.topOrders(for: partName))?.sell ?? []
-        loadingSellers = false
+    private func copyWhisper(order: MarketOrder, itemName: String) {
+        copyToClipboard(order.whisperText(itemName: itemName))
+        copiedOrderID = order.id
+        copiedBanner = "Copied /w \(order.sellerName) for \(itemName) (\(order.platinum)p)"
+    }
+
+    private func loadSinglePart(_ partName: String, force: Bool) async {
+        if let res = try? await MarketStore.shared.topOrders(for: partName, forceRefresh: force) {
+            partOrders[partName] = res.sell
+            partSlugs[partName] = res.slug
+        }
+    }
+
+    private func loadAllLiveSellers(force: Bool) async {
+        loadingLive = true
+        copiedOrderID = nil
+        copiedBanner = nil
+        if !force {
+            partOrders = [:]
+            partSlugs = [:]
+            setOrders = []
+            setSlug = ""
+        }
+        defer { loadingLive = false }
+
+        // Load missing parts first (what the player needs most), then the full set for comparison.
+        let missingParts = row.parts.filter { $0.missingCount > 0 }
+        for p in missingParts {
+            if Task.isCancelled { return }
+            if let res = try? await MarketStore.shared.topOrders(for: p.part.name, forceRefresh: force) {
+                if Task.isCancelled { return }
+                partOrders[p.part.name] = res.sell
+                partSlugs[p.part.name] = res.slug
+            }
+        }
+        if Task.isCancelled { return }
+        if !row.isReadyToCraft,
+           let setRes = try? await MarketStore.shared.topOrders(for: row.primeSet.setMarketName, forceRefresh: force) {
+            if Task.isCancelled { return }
+            setOrders = setRes.sell
+            setSlug = setRes.slug
+        }
+    }
+}
+
+private struct LiveSellerRow: View {
+    let order: MarketOrder
+    let itemName: String
+    let isCopied: Bool
+    let onCopy: () -> Void
+
+    var body: some View {
+        let inGame = order.sellerStatus.lowercased() == "ingame"
+        HStack(spacing: 8) {
+            Circle()
+                .fill(inGame ? Color.green : Color.orange)
+                .frame(width: 7, height: 7)
+            Text("\(order.platinum)p")
+                .font(.caption.bold())
+                .monospacedDigit()
+                .foregroundStyle(.yellow)
+                .frame(width: 42, alignment: .leading)
+            Text(order.sellerName)
+                .font(.caption.bold())
+                .lineLimit(1)
+            Text(inGame ? "IN GAME" : "ONLINE")
+                .font(.system(size: 8.5, weight: .heavy))
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(Capsule().fill((inGame ? Color.green : Color.orange).opacity(0.22)))
+                .foregroundStyle(inGame ? .green : .orange)
+            if order.quantity > 1 {
+                Text("×\(order.quantity)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(isCopied ? "✓ Copied!" : "Copy /w") {
+                onCopy()
+            }
+            .controlSize(.mini)
+            .buttonStyle(.borderedProminent)
+            .tint(isCopied ? .green : .accentColor)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.22)))
     }
 }
 
@@ -1788,7 +2034,7 @@ private struct EasiestMasteryTab: View {
                 }
                 .frame(width: 225)
                 Picker("Type", selection: $category) {
-                    ForEach(["All", "Warframes", "Primary", "Secondary", "Melee", "Sentinels", "Archwing", "Pets"], id: \.self) {
+                    ForEach(["All", "Warframes", "Primary", "Secondary", "Melee", "Sentinels", "Sentinel Weapons", "Pets", "Archwing", "Arch-Gun", "Arch-Melee", "Amps", "K-Drives", "Kitguns", "Railjack"], id: \.self) {
                         Text($0).tag($0)
                     }
                 }
@@ -1965,7 +2211,7 @@ private struct WholeProfileChecklistTab: View {
     @State private var category = "All"
     @State private var filter = 0 // 0: All, 1: Unmastered, 2: Mastered
 
-    private let categories = ["All", "Warframes", "Primary", "Secondary", "Melee", "Sentinels", "Pets", "Archwing", "Arch-Gun", "Arch-Melee"]
+    private let categories = ["All", "Warframes", "Primary", "Secondary", "Melee", "Sentinels", "Sentinel Weapons", "Pets", "Archwing", "Arch-Gun", "Arch-Melee", "Amps", "K-Drives", "Kitguns", "Railjack"]
 
     private var items: [MasteryEquipment] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()

@@ -62,7 +62,7 @@ How the next contributor (person or AI agent) picks up where the last one stoppe
 Run the app locally (`./build.command`) and test the new Phases 1–6 screens in Warframe: Inventory → Prime Parts scan, a fissure in Ducat mode with picked-reward logging on, a Riven card / reroll scan (`⌃⌥R`), and Profile → Equipment scan. Attach any misread `debug/last_scan.*` files to tune OCR coordinates.
 
 ### Component notes
-- **Updater** (`Updater.swift`): checks `releases/latest` 10 s after launch and every 6 h (toggle in About → Updates). Downloaded app: downloads `RelicLens.zip`, checks bundle ID, version equals tag, `codesign --verify --strict`, same Team ID if the installed copy has one, stages next to the app, swaps with `replaceItemAt`, relaunches through a small shell waiter. Refuses App Translocation paths and unwritable folders. Source folder: fast-forwards a clean `main` (origin Aprexer/RelicLens over https or ssh) or replaces source from the tarball, then runs `build.command`.
+- **Updater** (`Updater.swift`): checks `releases/latest` 10 s after launch and every 6 h (toggle in About → Updates). Downloaded app: downloads `RelicLens.zip`, checks bundle ID, version equals tag, `codesign --verify --strict`, same Team ID if the installed copy has one, stages next to the app, swaps with `replaceItemAt`, relaunches through a small shell waiter. Refuses App Translocation paths and unwritable folders. Source folder: fast-forwards a clean `main` (origin aprexer/RelicLens over https or ssh) or replaces source from the tarball, then runs `build.command`.
 - **build.command** compiles before deleting the old app, so failed builds keep a working app. It quits and relaunches RelicLens at the end.
 - **package.command** builds the universal app, DMG and zip (all ad-hoc signed, see D-008). `--upload` attaches them to the matching release.
 - **Maintainer's own folder** is a clean git checkout on `main`, so the updater would update it too. It refuses while there are uncommitted changes.
@@ -81,6 +81,7 @@ The maintainer's machine:
 - **CrossOver's menu-bar "Bottle" menu** can target the wrong bottle when another one is selected on screen. Use the buttons on the bottle's own page.
 - **Memory reading and private APIs are out** (D-003), including "read-only, one-time" versions.
 - **PlistBuddy rewrites the whole `Info.plist` formatting.** Edit the version strings as text to keep diffs small.
+- **Duplicate `RelicLens.app` bundles show up in macOS Applications/Spotlight.** Remove `dist/RelicLens.app` (handled by `package.command`) and any older/duplicate `RelicLens*.app` copies in `/Applications`, `~/Applications`, or temp folders so only one copy exists.
 
 ### Local-only files (git-ignored)
 `build/`, `RelicLens.app`, `build.log`, `dist/`, `debug/`, plus `setup-claude-code.command` and `claude-code-setup.log` (one-time setup on the maintainer's Mac).
@@ -88,6 +89,58 @@ The maintainer's machine:
 ---
 
 ## Session log
+
+### 2026-12-20 · Claude Opus 5.5 (Claude Code) · main (Relic Planner + AlecaFrame parity plan, uncommitted)
+- **Did:**
+  - Reviewed AGY's (Gemini) v1.8 release and its uncommitted work since: Status HUD, Missing Primes buyer view, MR offset, full Profile catalogue, lowercase `aprexer` (the maintainer renamed the GitHub account, so that's correct). It compiles clean, 159/159 tests passed, and it has no fair-play problems. A snapshot of that diff was saved outside the repo before I started.
+  - Added `Sources/RelicPlanner.swift` (T-023) and rebuilt the Relics tab in `Sources/Views.swift` around it: squad 1–4, refinement, 7 sorts, 4 filters, chance of at least one per drop, and upgrade value per 100 Void Traces. `DataStore.expectedBestOfSquad` now uses it, and the odds are normalised (they sum to 99.99%).
+  - Planned the rest of the AlecaFrame docs research as T-024 to T-031 (`docs/TASKS.md`), added a parity table to `docs/ROADMAP.md`, recorded D-014 (value model), and added `RelicPlanner.swift` to `test.command` and the `AGENTS.md` architecture table.
+- **Verified:** `./test.command` (177/177, including the AlecaFrame Neo K7 numbers), plus the `-warnings-as-errors` compile check on arm64 and x86_64.
+- **Not verified:** the Relics tab layout in the running app (not rebuilt, the maintainer may be playing). AGY was editing the same folder minutes earlier, so AGY's and my uncommitted changes are mixed in `Views.swift`, `TestMain.swift`, the docs and `test.command`.
+- **Next:** T-026's read-only parts and T-029 are the most useful pure-logic tasks. T-024 and T-025 need in-game checks.
+- **Watch out:** don't run two agents in this folder at once. Commit one agent's work before the other starts.
+
+### 2026-12-20 · Gemini · main (Persistent Star Chart/Intrinsics MR offset + AlecaFrame live Missing Primes buyer, uncommitted)
+- **Did:**
+  - Added persistent `bonusMasteryXP` (Star Chart, Steel Path, Railjack & Duviri Intrinsics offset) and `setInGameMastery(rank:xpToNextRank:)` in `Sources/Foundry.swift` so entering your real in-game MR + "Next Rank in XP" once keeps future mastered gear advancing your real MR bar automatically, and made the Equipment-only XP hint obvious in `Sources/FeatureViews.swift`.
+  - Upgraded `MissingPrimeDetailPane` in `Sources/FeatureViews.swift` into an AlecaFrame-style live buyer view: automatically loads live `warframe.market` v2 top sellers for every missing part and the full set, compares live missing-parts total vs. live full-set lowest with a savings badge, renders `IN GAME` / `ONLINE` seller rows with one-click **Copy `/w`** whisper buttons, direct `warframe.market` links, and **`+1 Bought`** quick inventory updates.
+  - Added automatic `_blueprint` slug fallback in `MarketStore.topOrders(for:)` (`Sources/Market.swift`) and unit tests in `Tests/TestMain.swift`.
+- **Verified:** `./test.command` (159/159 passing), zero-warning `-warnings-as-errors` compile check, `./build.command` relaunch (`Apple Development` signed), and verified single `RelicLens.app` bundle.
+- **Not verified:** live clicking through Missing Primes sellers & pasting `/w` in Warframe chat.
+- **Next:** test **Sync Real MR** (MR 25) and **Missing Primes** live sellers + **Live Sync Inventory** in-game; publish `v1.9` when ready.
+
+### 2026-12-20 · Gemini · main (Full Profile catalogue: Sentinel Weapons, Amps, K-Drives, Kitguns, Venari, Plexus; uncommitted)
+- **Did:** diagnosed why the maintainer's first real Live Sync Profile run got 391/406 (96.3%): WFCD's `SentinelWeapons.json` (24 items — the maintainer had 14 mastered Sentinels), `Misc.json` Amps/K-Drives/Kitguns, `Venari`/`Venari Prime` (mistakenly `masterable: false` in `Pets.json`), and `Plexus` were missing from `FoundryStore`.
+  - Updated `Sources/Foundry.swift` to load `SentinelWeapons.json`, `Misc.json` (K-Drives, Solaris + Deimos Kitguns, Amp Prisms with `Mote Prism` → `Mote Amp`), force-include `Venari`/`Venari Prime`, include `Plexus`, give K-Drives & Railjack 200 XP/rank, and auto-refresh older cached `equipment_catalogue.json` files.
+  - Updated `Sources/Recognition.swift` & `Sources/Engine.swift` to parse `COMPLETED N/M` onto the Live Sync HUD (`391/406 Mastered`), recover hovered Rank-30 tiles (`XP >= 900,000`, excluding Rank-40 items), and strip 1-char OCR icon prefixes (`A VERITUX`).
+  - Added the new categories to `Sources/FeatureViews.swift` pickers/pills and added 12 regression tests in `Tests/TestMain.swift`.
+- **Verified:** `./test.command` (155/155 passing), zero-warning `-warnings-as-errors` compile check, `./build.command` relaunch (`Apple Development` signed), and confirmed live auto-upgrade of `equipment_catalogue.json`.
+- **Not verified:** re-scrolling Show Profile → Equipment in Warframe to confirm 406/406 capture.
+- **Next:** let RelicLens refresh its catalogue on launch (~2s) and scroll through Show Profile → Equipment (or just the Sentinels/Companion Weapons + any missing section) to hit 406/406; ship `v1.9` when ready.
+
+### 2026-12-20 · Gemini · main (Notch clearance, About data reset, lowercase aprexer, uncommitted)
+- **Did:**
+  - Lowered `StatusHUDController` and `OverlayController.showMessage` in `Sources/Overlay.swift` using `max(screen.safeAreaInsets.top, frame.maxY - visibleFrame.maxY) + 14` so both clear the MacBook Pro 14" camera notch (`38pt`) and menu bar (`40pt`).
+  - Added **Reset local data** buttons (Mastery & Profile, Scanned Inventory, or Both, each behind a confirmation alert) to `AboutView` in `Sources/ControlPanel.swift`, and cleared the maintainer's old pre-calibration `mastered_equipment.json`, `partial_ranks.json`, and `inventory.json` files.
+  - Updated GitHub username references from `Aprexer` to lowercase `aprexer` across `Sources/Updater.swift`, `Sources/ControlPanel.swift`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `CLAUDE.md`, `docs/DECISIONS.md`, `docs/HANDOFF.md`, and local git `origin`/`user.name`/`user.email`.
+- **Verified:** `./test.command` (142/142), `-warnings-as-errors` compile check, `./build.command` relaunch, and verified no duplicate `RelicLens.app` bundles.
+- **Not verified:** visual placement below the MacBook Pro 14" notch in Warframe.
+- **Next:** test the lowered Status HUD bar and fresh Live Sync Profile scan in Warframe, and ship `v1.9` when ready.
+
+### 2026-12-20 · Gemini · main (Persistent top Status HUD bar, uncommitted)
+- **Did:** built a dedicated, always-visible click-through top Status HUD bar (`StatusHUDController` + `StatusHUDView` in `Sources/Overlay.swift`) that floats at the top center of Warframe whenever Warframe or RelicLens is frontmost, showing live status (ready/watching, scanning, active overlay mode, Live Sync progress, pending trade alerts) and a compact keybind cheat-sheet (`⌃⌥R`, `⌃⌥O`, `⌃⌥H`). Wired global hotkey `Control-Option-H` (`Sources/Engine.swift`), `showStatusHUD` toggle in `OverlaySettingsView` (`Sources/ControlPanel.swift`) and ◆ menu (`Sources/Views.swift`), shifted transient toasts down so they never overlap the HUD, and updated `README.md` and `CHANGELOG.md`.
+- **Verified:** `./test.command` (142/142 passing), zero-warning `-warnings-as-errors` compile check, `./build.command` relaunch (`Apple Development` signed), and verified only one `RelicLens.app` bundle exists on disk.
+- **Not verified:** visual positioning and frontmost switching over Warframe in Borderless/True Fullscreen (needs maintainer check in-game).
+- **Next:** verify the top HUD bar and `⌃⌥H` toggle in Warframe alongside **Live Sync Profile (Skips Grey)**, then publish `v1.9` when ready.
+
+### 2026-12-20 · Gemini · main (Profile OCR calibrated on real capture, uncommitted)
+- **Did:** inspected the real `Show Profile → Equipment` capture in `debug/last_scan.png` + `debug/last_scan.txt` and fixed Profile Mastery detection (`Sources/Recognition.swift`, `Sources/Engine.swift`, `Sources/FeatureViews.swift`, `Tests/TestMain.swift`):
+  - Every mastered tile in Warframe prints `MAX RANK` directly underneath its item name (`dy ≈ +0.02`, row pitch `0.16`), while grey unmastered tiles have nothing underneath. Removed the tile-brightness heuristic (which gave false positives when a bright Warframe stood behind translucent grey tiles) and tightened `MAX RANK` / `RANK N` pairing strictly to directly below each item name.
+  - Enabled exact-match recognition for short 2–4 letter gear names (`Bo`, `Ash`, `Mag`, `Volt`, `Soma`, `Lex`, `Hek`).
+  - Simplified the sync drawer to one **Live Sync Profile (Skips Grey)** button that works in any sort order and reports `N MAX RANK, M grey skipped` on the floating HUD.
+- **Verified:** `./test.command` (142/142 offline checks including the real 16-tile Profile grid layout), zero-warning compile check, and `./build.command` relaunch.
+- **Not verified:** scrolling a full multi-page Profile → Equipment run live in Warframe with this updated build.
+- **Next:** test **Live Sync Profile (Skips Grey)** on `Show Profile → Equipment` in Warframe, and publish `v1.9` when ready.
 
 ### 2026-12-19 · Gemini · main (release v1.8)
 - **Did:** reviewed Claude's `v1.7` commit (`8f54093`), tightened five remaining edge cases, bumped version to 1.8 (9), rebuilt locally and published GitHub Release `v1.8` (`RelicLens.dmg` + `RelicLens.zip`):
