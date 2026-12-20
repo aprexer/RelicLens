@@ -6,6 +6,8 @@ Every change that players or contributors would notice goes here, newest first. 
 
 ## [Unreleased]
 
+## [1.10] - 2026-12-20
+
 ### Fixed
 - **Missing Primes "From Relics" odds are no longer too high** when one relic drops two parts you still need. Each relic gives you only one reward, and RelicLens now counts it that way.
 - **Missing Primes is faster.** RelicLens no longer works out your relic odds again every time a live warframe.market price comes in, and it looks up which relics drop each part much faster.
@@ -128,7 +130,8 @@ Every change that players or contributors would notice goes here, newest first. 
 - Relic browser with plat per crack for each refinement and radshare value.
 - Price check for any prime part or set, with a link to live orders on warframe.market.
 
-[Unreleased]: https://github.com/aprexer/RelicLens/compare/v1.9...HEAD
+[Unreleased]: https://github.com/aprexer/RelicLens/compare/v1.10...HEAD
+[1.10]: https://github.com/aprexer/RelicLens/compare/v1.9...v1.10
 [1.9]: https://github.com/aprexer/RelicLens/compare/v1.8...v1.9
 [1.8]: https://github.com/aprexer/RelicLens/compare/v1.7...v1.8
 [1.7]: https://github.com/aprexer/RelicLens/compare/v1.6...v1.7

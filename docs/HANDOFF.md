@@ -24,9 +24,10 @@ How the next contributor (person or AI agent) picks up where the last one stoppe
 | v1.6 | AlecaFrame-style Mastery & Missing Primes hub, Ease-Score Mastery Rank-Up advisor, weapon-ingredient warnings, hands-free Live Profile/Inventory Scroll Sync | Released |
 | v1.7 | Review fixes: trades wait until they complete, safer mark-as-sold, Live Sync auto-stop, rate limiter, OAuth state check and token renewal | Released |
 | v1.8 | Ambiguous same-plat trade guard, unconfirmed trade badges & proof expiry, FIFO Riven Sniper history, Market order row sync & offline token preservation | Released |
-| v1.9 | Relic Planner & era recommendations overlay, enhanced reward cards, persistent notch-safe status HUD, AlecaFrame-style Missing Primes live buyer & relic odds, Star Chart/Intrinsics MR sync, full 828-item Profile catalogue, WFM order audit & bulk actions, Inventory/Foundry filters & crafting totals, CSV/JSON export | Released, **latest** |
+| v1.9 | Relic Planner & era recommendations overlay, enhanced reward cards, persistent notch-safe status HUD, AlecaFrame-style Missing Primes live buyer & relic odds, Star Chart/Intrinsics MR sync, full 828-item Profile catalogue, WFM order audit & bulk actions, Inventory/Foundry filters & crafting totals, CSV/JSON export | Released |
+| v1.10 | "From Relics" odds count a shared relic once per crack; faster Missing Primes | Released, **latest** |
 
-`main` = v1.9.
+`main` = v1.10.
 
 ### Verified vs not verified
 
@@ -91,7 +92,7 @@ The maintainer's machine:
 
 ## Session log
 
-### 2026-12-20 · Claude Opus 5.5 (Claude Code) · main (uncommitted: From Relics odds + Missing Primes speed)
+### 2026-12-20 · Claude Opus 5.5 (Claude Code) · main (From Relics odds + Missing Primes speed, released as v1.10)
 - **Did:** reviewed Gemini's v1.9 release (tag, assets, signature, universal binary, DMG checksum all fine; no fair-play problems; 217/217 tests). Then fixed two issues from that review:
   - `Sources/RelicPlanner.swift`: new `setCompletionProbability` works out a set's "From Relics" odds jointly across its missing parts (mixed-radix DP, one reward per crack). Before, `primeCompletionOdds` multiplied per-part odds, which overstated sets where one relic drops two missing parts (1 shared relic, 2 missing parts showed p² instead of 0). Per-part odds in the detail pane are unchanged. A product fallback only runs for sets with more than 50,000 states, which no real set reaches.
   - `Sources/DataStore.swift`: `relicsDropping` now reads a drop index built once per data load (`buildDropIndex`), plus a `relicDataVersion` counter.

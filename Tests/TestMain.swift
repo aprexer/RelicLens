@@ -230,6 +230,7 @@ func runRecognitionTests(_ t: TestSuite) async {
 func runUpdaterTests(_ t: TestSuite) async {
     await t.group("Updater (Version & Info.plist checks)") {
         t.check(Version.isNewer("1.5", than: "1.4"), "1.5 > 1.4")
+        t.check(Version.isNewer("v1.10", than: "1.9"), "1.10 > 1.9 (numbers, not text)")
         t.check(Version.isNewer("v1.4.1", than: "1.4"), "v1.4.1 > 1.4")
         t.check(!Version.isNewer("1.4", than: "1.4.0"), "1.4 == 1.4.0")
         t.check(!Version.isNewer("invalid", than: "1.4"), "Invalid version rejected")
