@@ -219,6 +219,62 @@ enum RelicPlanner {
         return min(max(dp[missingCount], 0.0), 1.0)
     }
 
+    /// Exact solo chance of getting every missing part of one set by cracking all owned relics once.
+    /// Parts are tracked together because each crack gives exactly one reward: a relic that drops two
+    /// missing parts can only supply one of them per copy, so multiplying per-part odds would overstate it.
+    /// `missing[j]` is how many of part j are still needed. Each relic entry maps a part index to that
+    /// part's chance from one crack, with `ownedCount` copies of the relic.
+    static func setCompletionProbability(missing: [Int],
+                                         relicDrops: [(chances: [Int: Double], ownedCount: Int)]) -> Double {
+        let need = missing.map { max(0, $0) }
+        if need.allSatisfy({ $0 == 0 }) { return 1.0 }
+        let totalCopies = relicDrops.reduce(0) { $0 + max(0, $1.ownedCount) }
+        if totalCopies < need.reduce(0, +) { return 0.0 }
+
+        // Mixed-radix state: digit j = copies of part j collected so far, capped at need[j].
+        var strides: [Int] = []
+        var states = 1
+        for n in need {
+            strides.append(states)
+            states *= n + 1
+            // Real sets have at most ~5 parts needing 1–2 copies (≤ 243 states). Guard against odd input.
+            if states > 50_000 { return productFallback(need: need, relicDrops: relicDrops) }
+        }
+
+        var dp = [Double](repeating: 0, count: states)
+        dp[0] = 1
+        for entry in relicDrops {
+            let outcomes = entry.chances
+                .filter { $0.key >= 0 && $0.key < need.count && need[$0.key] > 0 && $0.value > 0 }
+                .map { (part: $0.key, p: min($0.value, 1)) }
+            guard entry.ownedCount > 0, !outcomes.isEmpty else { continue }
+            let stay = max(0, 1 - outcomes.reduce(0) { $0 + $1.p })
+            for _ in 0..<entry.ownedCount {
+                var next = [Double](repeating: 0, count: states)
+                for s in 0..<states where dp[s] > 0 {
+                    let mass = dp[s]
+                    next[s] += mass * stay
+                    for o in outcomes {
+                        let digit = (s / strides[o.part]) % (need[o.part] + 1)
+                        next[digit < need[o.part] ? s + strides[o.part] : s] += mass * o.p
+                    }
+                }
+                dp = next
+            }
+        }
+        return min(max(dp[states - 1], 0), 1)
+    }
+
+    /// Per-part product, used only if a set is too large for the exact joint calculation.
+    private static func productFallback(need: [Int], relicDrops: [(chances: [Int: Double], ownedCount: Int)]) -> Double {
+        var overall = 1.0
+        for (j, n) in need.enumerated() where n > 0 {
+            let drops = relicDrops.compactMap { e in e.chances[j].map { (chance: $0, ownedCount: e.ownedCount) } }
+            overall *= partCompletionProbability(missingCount: n, relicDrops: drops)
+        }
+        return overall
+    }
+
     /// Computes solo completion odds from owned relics for every unmastered Prime set, sorted most likely first.
     static func primeCompletionOdds(sets: [PrimeSet],
                                     mastered: Set<String>,
@@ -229,9 +285,11 @@ enum RelicPlanner {
         var results: [PrimeRelicOdds] = []
         for pSet in sets where !mastered.contains(pSet.id) {
             var partOdds: [PartRelicOdds] = []
-            var overall = 1.0
-            var relevantRelicIDs: Set<String> = []
             var totalMissingUnits = 0
+            var missing: [Int] = []
+            // Per owned relic: copies owned, and each missing part's chance from one crack.
+            var byRelic: [String: (count: Int, chances: [Int: Double])] = [:]
+            var relicOrder: [String] = []
 
             for part in pSet.parts {
                 let req = max(1, part.requiredCount)
@@ -242,10 +300,11 @@ enum RelicPlanner {
                     partOdds.append(PartRelicOdds(partName: part.name, missingCount: 0, probability: 1.0, ownedRelicsCount: 0))
                     continue
                 }
-                let dropping = relicsDropping(part.name)
+                let partIndex = missing.count
+                missing.append(miss)
                 var dropsForDP: [(chance: Double, ownedCount: Int)] = []
                 var ownedForPart = 0
-                for (relic, rarity) in dropping {
+                for (relic, rarity) in relicsDropping(part.name) {
                     let count = ownedRelic(relic.id)
                     guard count > 0 else { continue }
                     // Normalise the relic's drop table just like expectedBest (D-014).
@@ -253,16 +312,21 @@ enum RelicPlanner {
                     let p = totalP > 0 ? refinement.chance(rarity) / totalP : refinement.chance(rarity)
                     dropsForDP.append((p, count))
                     ownedForPart += count
-                    relevantRelicIDs.insert(relic.id)
+                    if byRelic[relic.id] == nil {
+                        byRelic[relic.id] = (count, [:])
+                        relicOrder.append(relic.id)
+                    }
+                    byRelic[relic.id]?.chances[partIndex, default: 0] += p
                 }
                 let prob = partCompletionProbability(missingCount: miss, relicDrops: dropsForDP)
-                overall *= prob
                 partOdds.append(PartRelicOdds(partName: part.name, missingCount: miss, probability: prob, ownedRelicsCount: ownedForPart))
             }
 
-            let totalRelicCopies = relevantRelicIDs.reduce(0) { $0 + ownedRelic($1) }
+            let relicDrops = relicOrder.compactMap { id in byRelic[id].map { (chances: $0.chances, ownedCount: $0.count) } }
+            let overall = totalMissingUnits == 0 ? 1.0 : setCompletionProbability(missing: missing, relicDrops: relicDrops)
+            let totalRelicCopies = relicDrops.reduce(0) { $0 + $1.ownedCount }
             results.append(PrimeRelicOdds(primeSet: pSet,
-                                          completionProbability: totalMissingUnits == 0 ? 1.0 : overall,
+                                          completionProbability: overall,
                                           missingUnits: totalMissingUnits,
                                           totalRelevantOwnedRelics: totalRelicCopies,
                                           partOdds: partOdds))

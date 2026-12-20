@@ -376,6 +376,9 @@ final class DataStore: ObservableObject {
     @Published private(set) var dropsStatusText = "Drop tables: loading…"
 
     private(set) var priceMap: [String: (plat: Double, vol: Int)] = [:]
+    private var dropIndex: [String: [(relic: Relic, rarity: Rarity)]] = [:]
+    /// Goes up each time relic and set data is reloaded, so views can tell when cached maths is stale.
+    private(set) var relicDataVersion = 0
     private(set) var matchIndex: [IndexEntry] = []
     /// Includes prime sets, relics and all tradeable items for Inventory / Profile grid scanning.
     private(set) var fullGridIndex: [IndexEntry] = []
@@ -655,6 +658,8 @@ final class DataStore: ObservableObject {
         relics = rel
         sets = parsedSets
         relicByID = Dictionary(uniqueKeysWithValues: rel.map { ($0.id, $0) })
+        dropIndex = Self.buildDropIndex(rel)
+        relicDataVersion += 1
         rebuildIndexes()
 
         let f = DateFormatter()
@@ -744,16 +749,26 @@ final class DataStore: ObservableObject {
 
     /// Relics that drop a given canonical reward name, unvaulted first.
     func relicsDropping(_ itemName: String) -> [(relic: Relic, rarity: Rarity)] {
-        var out: [(Relic, Rarity)] = []
+        dropIndex[itemName] ?? []
+    }
+
+    /// Item name → relics that drop it (unvaulted first, then by ID). Built once per data load because
+    /// Missing Primes and the Mastery helper look up every part of every set on each refresh.
+    nonisolated static func buildDropIndex(_ relics: [Relic]) -> [String: [(relic: Relic, rarity: Rarity)]] {
+        var out: [String: [(relic: Relic, rarity: Rarity)]] = [:]
         for r in relics {
-            if let d = r.drops.first(where: { $0.name == itemName }) {
-                out.append((r, d.rarity))
+            var seen = Set<String>()
+            for d in r.drops where seen.insert(d.name).inserted {
+                out[d.name, default: []].append((r, d.rarity))
             }
         }
-        return out.sorted {
-            if $0.0.vaulted != $1.0.vaulted { return !$0.0.vaulted }
-            return $0.0.id < $1.0.id
+        for key in out.keys {
+            out[key]?.sort {
+                if $0.relic.vaulted != $1.relic.vaulted { return !$0.relic.vaulted }
+                return $0.relic.id < $1.relic.id
+            }
         }
+        return out
     }
 
     func farmLocations(for relicID: String) -> [FarmSource] {

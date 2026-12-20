@@ -64,6 +64,7 @@ struct RelicLensTestMain {
         await runReviewFixTests(t)
         await runRelicPlannerTests(t)
         await runParityTests(t)
+        await runRelicOddsFixTests(t)
         if online {
             await runOnlineTests(t)
         }
@@ -1096,6 +1097,75 @@ func runRelicPlannerTests(_ t: TestSuite) async {
         t.checkEqual(order, ["Neo K7", "Lith A1"], "Sorts by plat value, highest first")
         t.checkEqual(RelicPlanner.sorted([neoK7, cheap], sort: .name, ref: .intact, squad: 4, ctx: ctx()).map(\.id),
                      ["Lith A1", "Neo K7"], "Name sort is alphabetical")
+    }
+}
+
+func runRelicOddsFixTests(_ t: TestSuite) async {
+    await t.group("From Relics odds count a shared relic once per crack") {
+        // One copy that drops both missing parts can only give one of them.
+        t.checkApprox(RelicPlanner.setCompletionProbability(missing: [1, 1], relicDrops: [([0: 0.5, 1: 0.5], 1)]),
+                      0.0, tol: 1e-12, "One crack can't give two different parts")
+        // Two copies: one must give A and the other B, in either order: 2 × 0.5 × 0.5.
+        t.checkApprox(RelicPlanner.setCompletionProbability(missing: [1, 1], relicDrops: [([0: 0.5, 1: 0.5], 2)]),
+                      0.5, tol: 1e-12, "Two cracks of a shared relic: 2 × 0.5 × 0.5")
+        // Separate relics are independent, so the joint answer equals the per-part product.
+        let independent = RelicPlanner.setCompletionProbability(missing: [1, 1],
+                                                                relicDrops: [([0: 0.1], 3), ([1: 0.2], 2)])
+        t.checkApprox(independent, (1 - pow(0.9, 3)) * (1 - pow(0.8, 2)), tol: 1e-12,
+                      "Separate relics match the per-part product")
+        // A single part needing two copies matches the per-part calculation.
+        t.checkApprox(RelicPlanner.setCompletionProbability(missing: [2], relicDrops: [([0: 0.2], 4)]),
+                      RelicPlanner.partCompletionProbability(missingCount: 2, relicDrops: [(0.2, 4)]), tol: 1e-12,
+                      "Dual-part need matches the single-part maths")
+        t.checkApprox(RelicPlanner.setCompletionProbability(missing: [0, 0], relicDrops: []), 1.0, tol: 1e-12,
+                      "Nothing missing is certain")
+        t.checkApprox(RelicPlanner.setCompletionProbability(missing: [1, 1, 1], relicDrops: [([0: 0.3, 1: 0.3, 2: 0.3], 2)]),
+                      0.0, tol: 1e-12, "Fewer relics than missing parts is impossible")
+
+        // Through primeCompletionOdds: one relic drops both missing parts of a set.
+        let blade = "Test Prime Blade", handle = "Test Prime Handle"
+        let testSet = PrimeSet(id: "Test Prime", type: "Melee", vaulted: false, parts: [
+            PrimeSetPart(name: blade, requiredCount: 1, ducats: 45, vaulted: false),
+            PrimeSetPart(name: handle, requiredCount: 1, ducats: 45, vaulted: false)
+        ])
+        let shared = Relic(id: "Meso T1", vaulted: false, drops: [
+            Drop(rarity: .common, name: "Forma Blueprint"),
+            Drop(rarity: .common, name: "Forma Blueprint"),
+            Drop(rarity: .common, name: "Forma Blueprint"),
+            Drop(rarity: .uncommon, name: blade),
+            Drop(rarity: .uncommon, name: handle),
+            Drop(rarity: .rare, name: "Forma Blueprint")
+        ])
+        func odds(copies: Int) -> PrimeRelicOdds? {
+            RelicPlanner.primeCompletionOdds(sets: [testSet], mastered: [], refinement: .radiant,
+                                             relicsDropping: { $0 == blade || $0 == handle ? [(shared, .uncommon)] : [] },
+                                             ownedItem: { _ in 0 },
+                                             ownedRelic: { $0 == "Meso T1" ? copies : 0 }).first
+        }
+        let p = 0.20 / 1.0001
+        let one = odds(copies: 1)
+        t.checkApprox(one?.completionProbability ?? -1, 0, tol: 1e-12,
+                      "One shared relic can't complete a set missing two parts (was \(p * p))")
+        t.checkApprox(one?.partOdds.first?.probability ?? -1, p, tol: 1e-9, "Each part still shows its own chance")
+        t.checkEqual(one?.totalRelevantOwnedRelics, 1, "A shared relic is counted once")
+        t.checkApprox(odds(copies: 2)?.completionProbability ?? -1, 2 * p * p, tol: 1e-9,
+                      "Two shared relics: 2 × p(blade) × p(handle)")
+        t.checkApprox(odds(copies: 3)?.completionProbability ?? -1,
+                      1 - 2 * pow(1 - p, 3) + pow(1 - 2 * p, 3), tol: 1e-9,
+                      "Three shared relics: inclusion–exclusion over both parts")
+    }
+
+    await t.group("Relic drop index") {
+        let a = Relic(id: "Axi Z9", vaulted: true, drops: [Drop(rarity: .rare, name: "Part X")])
+        let b = Relic(id: "Lith B2", vaulted: false, drops: [Drop(rarity: .common, name: "Part X"),
+                                                             Drop(rarity: .uncommon, name: "Part X")])
+        let c = Relic(id: "Lith A1", vaulted: false, drops: [Drop(rarity: .uncommon, name: "Part X")])
+        let idx = DataStore.buildDropIndex([a, b, c])
+        t.checkEqual(idx["Part X"]?.map(\.relic.id), ["Lith A1", "Lith B2", "Axi Z9"],
+                     "Unvaulted relics first, then by ID")
+        t.checkEqual(idx["Part X"]?.first(where: { $0.relic.id == "Lith B2" })?.rarity, .common,
+                     "A relic listing a part twice appears once, with its first rarity")
+        t.check(idx["Nothing"] == nil, "Unknown items have no relics")
     }
 }
 

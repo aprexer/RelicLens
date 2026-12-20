@@ -1718,6 +1718,37 @@ private struct GuidedSyncDrawer: View {
 
 // MARK: - Sub-Tab 1: Missing Primes (AlecaFrame Prime Progress)
 
+/// Remembers the "From Relics" odds between refreshes. This tab also redraws whenever a live
+/// warframe.market price arrives, and those prices don't change the odds, so only recompute when
+/// the relic data, inventory, mastered list or refinement changes.
+@MainActor
+private final class RelicOddsCache {
+    private struct Key: Equatable {
+        let dataVersion: Int
+        let mastered: Set<String>
+        let refinement: Refinement
+        let inventory: [String: Int]
+    }
+    private var key: Key?
+    private var value: [String: PrimeRelicOdds] = [:]
+
+    func odds(store: DataStore, mastered: Set<String>, refinement: Refinement,
+              inventory: InventoryStore) -> [String: PrimeRelicOdds] {
+        let k = Key(dataVersion: store.relicDataVersion, mastered: mastered,
+                    refinement: refinement, inventory: inventory.counts)
+        if k == key { return value }
+        let list = RelicPlanner.primeCompletionOdds(sets: store.sets,
+                                                    mastered: mastered,
+                                                    refinement: refinement,
+                                                    relicsDropping: { store.relicsDropping($0) },
+                                                    ownedItem: { inventory.ownedCount(for: $0) },
+                                                    ownedRelic: { inventory.ownedCount(for: "\($0) Relic") })
+        value = Dictionary(list.map { ($0.primeSet.id, $0) }, uniquingKeysWith: { a, _ in a })
+        key = k
+        return value
+    }
+}
+
 private struct MissingPrimesTab: View {
     @EnvironmentObject var store: DataStore
     @EnvironmentObject var engine: Engine
@@ -1731,6 +1762,7 @@ private struct MissingPrimesTab: View {
     @State private var category = "All"
     @State private var sortMode = 0     // 0: Closest, 1: With Platinum (Cheapest), 2: From Relics (Best Odds), 3: Most Owned Relics, 4: Name
     @State private var selectedID: String?
+    @State private var oddsCache = RelicOddsCache()
 
     private let categories = ["All", "Warframes", "Primary", "Secondary", "Melee", "Sentinels", "Archwing"]
 
@@ -1814,13 +1846,8 @@ private struct MissingPrimesTab: View {
     }
 
     var body: some View {
-        let oddsList = RelicPlanner.primeCompletionOdds(sets: store.sets,
-                                                        mastered: foundry.mastered,
-                                                        refinement: engine.plannerRefinement,
-                                                        relicsDropping: { store.relicsDropping($0) },
-                                                        ownedItem: { inventory.ownedCount(for: $0) },
-                                                        ownedRelic: { inventory.ownedCount(for: "\($0) Relic") })
-        let oddsByID = Dictionary(uniqueKeysWithValues: oddsList.map { ($0.primeSet.id, $0) })
+        let oddsByID = oddsCache.odds(store: store, mastered: foundry.mastered,
+                                      refinement: engine.plannerRefinement, inventory: inventory)
         let items = filteredRows(oddsByID: oddsByID)
 
         VStack(alignment: .leading, spacing: 6) {

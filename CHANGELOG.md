@@ -6,6 +6,10 @@ Every change that players or contributors would notice goes here, newest first. 
 
 ## [Unreleased]
 
+### Fixed
+- **Missing Primes "From Relics" odds are no longer too high** when one relic drops two parts you still need. Each relic gives you only one reward, and RelicLens now counts it that way.
+- **Missing Primes is faster.** RelicLens no longer works out your relic odds again every time a live warframe.market price comes in, and it looks up which relics drop each part much faster.
+
 ## [1.9] - 2026-12-20
 
 ### Added

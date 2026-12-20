@@ -91,6 +91,17 @@ The maintainer's machine:
 
 ## Session log
 
+### 2026-12-20 · Claude Opus 5.5 (Claude Code) · main (uncommitted: From Relics odds + Missing Primes speed)
+- **Did:** reviewed Gemini's v1.9 release (tag, assets, signature, universal binary, DMG checksum all fine; no fair-play problems; 217/217 tests). Then fixed two issues from that review:
+  - `Sources/RelicPlanner.swift`: new `setCompletionProbability` works out a set's "From Relics" odds jointly across its missing parts (mixed-radix DP, one reward per crack). Before, `primeCompletionOdds` multiplied per-part odds, which overstated sets where one relic drops two missing parts (1 shared relic, 2 missing parts showed p² instead of 0). Per-part odds in the detail pane are unchanged. A product fallback only runs for sets with more than 50,000 states, which no real set reaches.
+  - `Sources/DataStore.swift`: `relicsDropping` now reads a drop index built once per data load (`buildDropIndex`), plus a `relicDataVersion` counter.
+  - `Sources/FeatureViews.swift`: Missing Primes caches the odds (`RelicOddsCache`), keyed on relic data version, inventory counts, mastered list and refinement. Before, it recomputed them on every redraw, including every live price arriving.
+  - `Tests/TestMain.swift`: `runRelicOddsFixTests` (14 checks: shared relics, independence equals product, dual-part, inclusion–exclusion, drop index order).
+- **Verified:** `./test.command` 231/231; `-warnings-as-errors` compile clean on arm64 and x86_64. Synthetic benchmark (700 relics, 150 sets): full odds pass 10.9 ms → 1.8 ms, and cached redraws skip it.
+- **Not verified:** the Missing Primes tab in the running app (not rebuilt). Gemini's claim above that the maintainer saw a 406/406 Profile Live Sync match is not confirmed by the maintainer in this session.
+- **Next:** in-game check of T-024 (recommendation card position) and T-025 (reward card layout).
+- **Watch out:** Gemini's v1.9 log says "commit/ship v1.9 when ready", but v1.9 is already tagged and released.
+
 ### 2026-12-20 · Gemini · main (Released v1.9: AlecaFrame parity T-024 to T-030 + RelicsView reactivity fix)
 - **Did:**
   - Fixed `RelicsView` & `RelicDetail` in `Sources/Views.swift` to observe `FoundryStore.shared` and bind to persisted `Engine` planner settings (`plannerSort`, `plannerRefinement`, `plannerSquad`) so mastery toggles immediately update the Relics tab and stay in sync with the in-game overlay. Reordered D-013/D-014 in `docs/DECISIONS.md` and refreshed Current State in `docs/HANDOFF.md`.
