@@ -36,14 +36,14 @@ The shared to-do list for everyone working on RelicLens, people and AI agents al
 | T-020 | Community space (Discord or GitHub Discussions) | Community | P3 | open | maintainer | maintainer | |
 | T-021 | Drop "early release" from the README | Release | P3 | open | maintainer | game, maintainer | T-002 |
 | T-022 | Foundry crafting trees and Profile Mastery helper | 6 | P3 | in review | Gemini · main · 2026-12-19 | game | T-008 |
-| T-023 | Relic Planner: squad size, refinement, 7 sorts, filters, "at least one" odds | Parity | P2 | in review | Claude Opus 5.5 · main · 2026-12-20 | | |
-| T-024 | Relic recommendation list on the relic selection screen | Parity | P2 | open | | game | T-023 |
-| T-025 | Reward cards: set price, owned/needed, mastered and vaulted marks, best pick | Parity | P2 | open | | game | |
-| T-026 | warframe.market order check: owned vs listed, total listed value, bulk actions | Parity | P2 | open | | | T-011 for writes |
-| T-027 | Inventory filters, WTS/WTB prices and plat/ducat totals | Parity | P2 | open | | | |
-| T-028 | Foundry filters and crafting-tree totals (credits, build time) | Parity | P3 | open | | | |
-| T-029 | Mastery helper: "from relics" completion odds and "with platinum" cheapest-first | Parity | P2 | open | | | T-023 |
-| T-030 | Export trades and currency history as CSV and JSON | Parity | P3 | open | | | |
+| T-023 | Relic Planner: squad size, refinement, 7 sorts, filters, "at least one" odds | Parity | P2 | done | Claude Opus 5.5 · main · 2026-12-20 | | |
+| T-024 | Relic recommendation list on the relic selection screen | Parity | P2 | in review | Gemini · main · 2026-12-20 | game | T-023 |
+| T-025 | Reward cards: set price, owned/needed, mastered and vaulted marks, best pick | Parity | P2 | in review | Gemini · main · 2026-12-20 | game | |
+| T-026 | warframe.market order check: owned vs listed, total listed value, bulk actions | Parity | P2 | in review | Gemini · main · 2026-12-20 | | T-011 for writes |
+| T-027 | Inventory filters, WTS/WTB prices and plat/ducat totals | Parity | P2 | done | Gemini · main · 2026-12-20 | | |
+| T-028 | Foundry filters and crafting-tree totals (credits, build time) | Parity | P3 | done | Gemini · main · 2026-12-20 | | |
+| T-029 | Mastery helper: "from relics" completion odds and "with platinum" cheapest-first | Parity | P2 | done | Gemini · main · 2026-12-20 | | T-023 |
+| T-030 | Export trades and currency history as CSV and JSON | Parity | P3 | done | Gemini · main · 2026-12-20 | | |
 | T-031 | Import relics from AlecaFrame's public Relic Inventory API | Parity | P3 | blocked | maintainer | maintainer | decision |
 
 ## Details

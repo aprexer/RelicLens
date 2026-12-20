@@ -103,6 +103,22 @@ struct MyMarketOrder: Identifiable, Hashable, Sendable {
     let updatedAt: String
 }
 
+/// Read-only audit of the player's active warframe.market listings against scanned inventory (T-026).
+struct OrderAuditSummary: Equatable, Sendable {
+    let totalSellListedPlat: Int
+    let totalBuyListedPlat: Int
+    let visibleSellCount: Int
+    let visibleBuyCount: Int
+    let hiddenCount: Int
+    let overListedOrderIDs: Set<String>
+}
+
+struct LiveMarketQuote: Equatable, Sendable {
+    let wts: Int?       // lowest online sell price
+    let wtb: Int?       // highest online buy price
+    let fetchedAt: Date
+}
+
 // MARK: - Keychain Storage (Rule 4 / D-006: tokens in Keychain only)
 
 protocol SecretStorage: Sendable {
@@ -354,6 +370,8 @@ final class MarketStore: ObservableObject {
     @Published private(set) var myOrders: [MyMarketOrder] = []
     @Published private(set) var authStatus: String = "Not signed in"
     @Published private(set) var isBusy = false
+    /// Cached live WTS (lowest sell) & WTB (highest buy) quotes keyed by canonical item name (T-026 / T-027).
+    @Published private(set) var liveQuotes: [String: LiveMarketQuote] = [:]
     @Published var oauthClientID: String {
         didSet { UserDefaults.standard.set(oauthClientID, forKey: "wfmOAuthClientID") }
     }
@@ -406,6 +424,9 @@ final class MarketStore: ObservableObject {
                 let parsed = try MarketParser.parseTopOrders(data, slug: slug)
                 topCache[primarySlug] = parsed
                 topCache[slug] = parsed
+                liveQuotes[itemName] = LiveMarketQuote(wts: parsed.sell.first?.platinum,
+                                                       wtb: parsed.buy.first?.platinum,
+                                                       fetchedAt: parsed.fetchedAt)
                 // Let AlertStore evaluate live lowest sell price too if any alert watches this item.
                 if let lowestSell = parsed.sell.first?.platinum {
                     AlertStore.shared.evaluateSingle(itemName: itemName, plat: Double(lowestSell))
@@ -417,6 +438,64 @@ final class MarketStore: ObservableObject {
             }
         }
         throw lastError ?? MarketError("Couldn't find \(itemName) on warframe.market.")
+    }
+
+    func cachedQuote(for itemName: String) -> LiveMarketQuote? {
+        if let q = liveQuotes[itemName], Date().timeIntervalSince(q.fetchedAt) < topCacheTTL {
+            return q
+        }
+        let slug = PriceRow.marketSlug(for: itemName)
+        if let c = topCache[slug], Date().timeIntervalSince(c.fetchedAt) < topCacheTTL {
+            return LiveMarketQuote(wts: c.sell.first?.platinum, wtb: c.buy.first?.platinum, fetchedAt: c.fetchedAt)
+        }
+        return liveQuotes[itemName]
+    }
+
+    func fetchQuoteIfNeeded(for itemName: String, force: Bool = false) async {
+        if !force, let q = liveQuotes[itemName], Date().timeIntervalSince(q.fetchedAt) < topCacheTTL {
+            return
+        }
+        _ = try? await topOrders(for: itemName, forceRefresh: force)
+    }
+
+    /// True when a sell listing's quantity exceeds what the player currently owns in scanned inventory.
+    nonisolated static func isOverListed(_ order: MyMarketOrder, ownedCount: Int) -> Bool {
+        order.type == "sell" && order.quantity > max(0, ownedCount)
+    }
+
+    /// Summarises visible listed plat totals and flags sell orders whose quantity exceeds scanned inventory (T-026).
+    nonisolated static func auditOrders(_ orders: [MyMarketOrder],
+                                        inventoryHasData: Bool,
+                                        ownedCount: (String) -> Int) -> OrderAuditSummary {
+        var sellTotal = 0
+        var buyTotal = 0
+        var visSell = 0
+        var visBuy = 0
+        var hidden = 0
+        var overListed = Set<String>()
+
+        for o in orders {
+            if o.visible {
+                if o.type == "sell" {
+                    visSell += 1
+                    sellTotal += o.platinum * max(1, o.quantity)
+                } else {
+                    visBuy += 1
+                    buyTotal += o.platinum * max(1, o.quantity)
+                }
+            } else {
+                hidden += 1
+            }
+            if inventoryHasData && isOverListed(o, ownedCount: ownedCount(o.itemName)) {
+                overListed.insert(o.id)
+            }
+        }
+        return OrderAuditSummary(totalSellListedPlat: sellTotal,
+                                 totalBuyListedPlat: buyTotal,
+                                 visibleSellCount: visSell,
+                                 visibleBuyCount: visBuy,
+                                 hiddenCount: hidden,
+                                 overListedOrderIDs: overListed)
     }
 
     func suggestListingPrice(for itemName: String) async -> (suggested: Int, lowestSell: Int?, highestBuy: Int?) {
@@ -642,6 +721,58 @@ final class MarketStore: ObservableObject {
         defer { isBusy = false }
         _ = try await request(path: "/order/\(id)", method: "DELETE", authenticated: true)
         myOrders.removeAll { $0.id == id }
+    }
+
+    /// Adjusts an over-listed sell order to match scanned inventory (or hides it when 0 owned).
+    /// Must only be called after explicit user confirmation.
+    func syncOrderQuantityToOwned(id: String, ownedCount: Int) async throws {
+        guard let existing = myOrders.first(where: { $0.id == id }) else { return }
+        if ownedCount > 0 {
+            try await updateOrder(id: id, platinum: existing.platinum, quantity: ownedCount, visible: existing.visible)
+        } else {
+            try await updateOrder(id: id, platinum: existing.platinum, quantity: existing.quantity, visible: false)
+        }
+    }
+
+    /// Bulk show or hide orders. Must only be called after explicit user confirmation (Rule 4 / T-026).
+    @discardableResult
+    func setAllOrdersVisibility(visible: Bool) async throws -> Int {
+        guard isSignedIn else { throw MarketError("Sign in to warframe.market first.") }
+        let targets = myOrders.filter { $0.visible != visible }
+        guard !targets.isEmpty else { return 0 }
+        isBusy = true
+        defer { isBusy = false }
+        var changed = 0
+        for o in targets {
+            let body: [String: Any] = [
+                "platinum": max(1, o.platinum),
+                "quantity": max(1, o.quantity),
+                "visible": visible
+            ]
+            _ = try await request(path: "/order/\(o.id)", method: "PATCH", jsonBody: body, authenticated: true)
+            if let idx = myOrders.firstIndex(where: { $0.id == o.id }) {
+                myOrders[idx].visible = visible
+            }
+            changed += 1
+        }
+        return changed
+    }
+
+    /// Bulk delete orders. Must only be called after explicit user confirmation (Rule 4 / T-026).
+    @discardableResult
+    func deleteOrders(ids: [String]) async throws -> Int {
+        guard isSignedIn else { throw MarketError("Sign in to warframe.market first.") }
+        let uniqueIDs = ids.filter { id in myOrders.contains(where: { $0.id == id }) }
+        guard !uniqueIDs.isEmpty else { return 0 }
+        isBusy = true
+        defer { isBusy = false }
+        var deleted = 0
+        for id in uniqueIDs {
+            _ = try await request(path: "/order/\(id)", method: "DELETE", authenticated: true)
+            myOrders.removeAll { $0.id == id }
+            deleted += 1
+        }
+        return deleted
     }
 
     /// True only when warframe.market said the `/close` endpoint doesn't exist or isn't allowed.

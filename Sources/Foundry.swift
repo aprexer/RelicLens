@@ -9,11 +9,47 @@ struct CraftingComponent: Codable, Hashable, Sendable, Identifiable {
     var name: String
     let count: Int
     var rawUniqueName: String?
+    var buildTimeSeconds: Int?
+    var buildPrice: Int?
 
-    init(name: String, count: Int, rawUniqueName: String? = nil) {
+    init(name: String, count: Int, rawUniqueName: String? = nil,
+         buildTimeSeconds: Int? = nil, buildPrice: Int? = nil) {
         self.name = name
         self.count = count
         self.rawUniqueName = rawUniqueName
+        self.buildTimeSeconds = buildTimeSeconds
+        self.buildPrice = buildPrice
+    }
+}
+
+/// Filters for Foundry & Mastery lists (T-028).
+struct FoundryFilter: Equatable, Sendable {
+    var readyToBuildOnly = false
+    var enoughMasteryOnly = false
+    var usedForCraftingOnly = false
+    var favoritesOnly = false
+    var vaultedOnly = false
+}
+
+/// Crafting tree summary totals for a Warframe, weapon, or companion (T-028).
+struct FoundryCraftingTotals: Equatable, Sendable {
+    let blueprintsNeeded: Int
+    let resourcesNeeded: Int
+    let totalCredits: Int
+    let minBuildTimeSeconds: Int   // parallel component builds + main build
+    let maxBuildTimeSeconds: Int   // sequential component builds + main build
+
+    static func formatDuration(_ seconds: Int) -> String {
+        guard seconds > 0 else { return "Instant" }
+        let totalHours = Int((Double(seconds) / 3600.0).rounded())
+        if totalHours < 1 {
+            let mins = max(1, seconds / 60)
+            return "\(mins)m"
+        }
+        if totalHours < 24 { return "\(totalHours)h" }
+        let days = totalHours / 24
+        let remHours = totalHours % 24
+        return remHours == 0 ? "\(days)d" : "\(days)d \(remHours)h"
     }
 }
 
@@ -217,15 +253,19 @@ enum MasteryMath {
                 for c in rawComps {
                     let count = max(1, (c["itemCount"] as? Int) ?? ((c["itemCount"] as? NSNumber)?.intValue ?? 1))
                     let compUnique = c["uniqueName"] as? String
+                    let compBuildTime = (c["buildTime"] as? Int) ?? (c["buildTime"] as? NSNumber)?.intValue
+                    let compBuildPrice = (c["buildPrice"] as? Int) ?? (c["buildPrice"] as? NSNumber)?.intValue
                     if let cu = compUnique, detectedLab == nil {
                         detectedLab = detectClanLab(uniquePath: cu)
                     }
                     if let cName = c["name"] as? String, !cName.isEmpty {
                         let resolved = resolveComponentName(itemName: name, category: categoryLabel, rawPart: cName)
-                        comps.append(CraftingComponent(name: resolved, count: count, rawUniqueName: compUnique))
+                        comps.append(CraftingComponent(name: resolved, count: count, rawUniqueName: compUnique,
+                                                       buildTimeSeconds: compBuildTime, buildPrice: compBuildPrice))
                     } else if let cu = compUnique,
                               let parsed = humanizeUniqueComponent(cu, ownerName: name, category: categoryLabel) {
-                        comps.append(CraftingComponent(name: parsed, count: count, rawUniqueName: cu))
+                        comps.append(CraftingComponent(name: parsed, count: count, rawUniqueName: cu,
+                                                       buildTimeSeconds: compBuildTime, buildPrice: compBuildPrice))
                     }
                 }
             }
@@ -269,7 +309,11 @@ enum MasteryMath {
                 }
                 if let existingIdx = mergedComps.firstIndex(where: { $0.name == c.name }) {
                     let prev = mergedComps[existingIdx]
-                    mergedComps[existingIdx] = CraftingComponent(name: prev.name, count: prev.count + c.count, rawUniqueName: prev.rawUniqueName)
+                    mergedComps[existingIdx] = CraftingComponent(name: prev.name,
+                                                                 count: prev.count + c.count,
+                                                                 rawUniqueName: prev.rawUniqueName,
+                                                                 buildTimeSeconds: prev.buildTimeSeconds ?? c.buildTimeSeconds,
+                                                                 buildPrice: prev.buildPrice ?? c.buildPrice)
                 } else {
                     mergedComps.append(c)
                 }
@@ -427,6 +471,7 @@ final class FoundryStore: ObservableObject {
     @Published private(set) var catalogue: [MasteryEquipment] = []
     @Published private(set) var mastered: Set<String> = []
     @Published private(set) var partialRanks: [String: Int] = [:]
+    @Published private(set) var favorites: Set<String> = []
     /// Optional real in-game Total Mastery XP synced from Warframe's Profile summary header or entered by the user
     /// (accounts for Star Chart, Steel Path junctions, Railjack Intrinsics & Drifter Intrinsics).
     @Published var overrideTotalXP: Int? {
@@ -458,6 +503,7 @@ final class FoundryStore: ObservableObject {
     private(set) var equipmentIndex: [IndexEntry] = []
     private let masteredURL: URL
     private let partialURL: URL
+    private let favoritesURL: URL
     private let cacheURL: URL
 
     private static let categoryFeeds: [(file: String, label: String)] = [
@@ -478,6 +524,7 @@ final class FoundryStore: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.masteredURL = dir.appendingPathComponent("mastered_equipment.json")
         self.partialURL = dir.appendingPathComponent("partial_ranks.json")
+        self.favoritesURL = dir.appendingPathComponent("foundry_favorites.json")
         self.cacheURL = dir.appendingPathComponent("equipment_catalogue.json")
         let savedXP = UserDefaults.standard.integer(forKey: "syncedTotalMasteryXP")
         self._overrideTotalXP = Published(initialValue: savedXP > 0 ? savedXP : nil)
@@ -596,6 +643,19 @@ final class FoundryStore: ObservableObject {
 
     func isMastered(_ name: String) -> Bool {
         mastered.contains(name)
+    }
+
+    func isFavorite(_ name: String) -> Bool {
+        favorites.contains(name)
+    }
+
+    func toggleFavorite(_ name: String) {
+        if favorites.contains(name) {
+            favorites.remove(name)
+        } else {
+            favorites.insert(name)
+        }
+        saveFavorites()
     }
 
     func toggleMastered(_ name: String) {
@@ -1113,6 +1173,63 @@ final class FoundryStore: ObservableObject {
         }
     }
 
+    /// Evaluates T-028 Foundry filters (ready to build, enough mastery, used for crafting, favourite, vaulted).
+    func matchesFoundryFilter(_ eq: MasteryEquipment, filter: FoundryFilter, playerMR: Int, inventory: InventoryStore) -> Bool {
+        if filter.readyToBuildOnly && !isReadyToCraft(eq, inventory: inventory) { return false }
+        if filter.enoughMasteryOnly && playerMR > 0 && eq.masteryReq > playerMR { return false }
+        if filter.usedForCraftingOnly && eq.usedToCraft.isEmpty { return false }
+        if filter.favoritesOnly && !favorites.contains(eq.name) { return false }
+        if filter.vaultedOnly && !eq.vaulted { return false }
+        return true
+    }
+
+    /// Computes crafting tree totals (blueprints needed, resources, credits, min parallel vs max sequential build time) (T-028).
+    func craftingTotals(for eq: MasteryEquipment, inventory: InventoryStore) -> FoundryCraftingTotals {
+        let catByName = Dictionary(uniqueKeysWithValues: catalogue.map { ($0.name, $0) })
+        let mainBuildTime: Int = {
+            if let t = eq.buildTimeSeconds, t >= 0 { return t }
+            if MasteryMath.instantCreditMarketItems[eq.name] != nil { return 0 }
+            if eq.category == "Warframes" { return 72 * 3600 }
+            return 12 * 3600
+        }()
+
+        var blueprintsNeeded = 0
+        var resourcesNeeded = 0
+        var totalCredits = (eq.bpCost ?? 0) + (eq.buildPrice ?? (MasteryMath.instantCreditMarketItems[eq.name] ?? 0))
+        var maxSubTime = 0
+        var sumSubTime = 0
+
+        for c in eq.components {
+            let owned = inventory.ownedCount(for: c.name)
+            let missing = max(0, c.count - owned)
+            let subItem = catByName[c.name]
+            let isCraftedFramePart = c.name.contains("Chassis") || c.name.contains("Neuroptics")
+                || c.name.contains("Systems") || c.name.contains("Harness") || c.name.contains("Wings")
+            let isBPOrPrime = c.name.contains("Blueprint") || c.name.contains("Prime") || subItem != nil || isCraftedFramePart
+
+            if isBPOrPrime {
+                blueprintsNeeded += missing
+            } else {
+                resourcesNeeded += 1
+            }
+
+            let subTime = c.buildTimeSeconds ?? subItem?.buildTimeSeconds ?? (isCraftedFramePart ? 12 * 3600 : 0)
+            if subTime > 0 {
+                maxSubTime = max(maxSubTime, subTime)
+                sumSubTime += subTime * c.count
+            }
+
+            let subCost = c.buildPrice ?? subItem?.buildPrice ?? (isCraftedFramePart ? 15_000 : 0)
+            totalCredits += subCost * c.count
+        }
+
+        return FoundryCraftingTotals(blueprintsNeeded: blueprintsNeeded,
+                                     resourcesNeeded: resourcesNeeded,
+                                     totalCredits: totalCredits,
+                                     minBuildTimeSeconds: maxSubTime + mainBuildTime,
+                                     maxBuildTimeSeconds: sumSubTime + mainBuildTime)
+    }
+
     // MARK: Persistence
 
     private func loadLocal() {
@@ -1124,9 +1241,19 @@ final class FoundryStore: ObservableObject {
            let dec = try? JSONDecoder().decode([String: Int].self, from: d) {
             partialRanks = dec
         }
+        if let d = try? Data(contentsOf: favoritesURL),
+           let dec = try? JSONDecoder().decode(Set<String>.self, from: d) {
+            favorites = dec
+        }
         if let d = try? Data(contentsOf: cacheURL),
            let dec = try? JSONDecoder().decode([MasteryEquipment].self, from: d), !dec.isEmpty {
             applyCatalogue(dec)
+        }
+    }
+
+    private func saveFavorites() {
+        if let d = try? JSONEncoder().encode(favorites) {
+            try? d.write(to: favoritesURL, options: .atomic)
         }
     }
 

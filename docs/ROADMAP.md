@@ -29,14 +29,14 @@ A field-by-field read of AlecaFrame's 23 docs pages found that its edge is Overw
 
 | AlecaFrame | RelicLens now | Gap | Task |
 |---|---|---|---|
-| Relic Planner: squad size, refinement, 7 sorts, filters, "at least one" odds | Done (squad 1–4, refinement, 7 sorts, 4 filters, odds per drop) | Favourites, export to an overlay | T-023 |
-| Relic Recommendation overlay | Labels every visible relic | Ranked list of your best relics in the fissure's era | T-024 |
-| Relic Rewards overlay | Plat, ducats, OWNED / NEED | Set price, owned/needed per part, mastered and vaulted marks | T-025 |
-| Warframe.Market tab | Orders, edit, Sold 1, sign-in | "!" owned-vs-listed check, lowest price per order, total listed value, bulk show/hide/delete | T-026 |
-| Inventory tab | Scanned list, sets, CSV | Filters, WTS/WTB per item, plat/ducat totals | T-027 |
-| Foundry | Catalogue, crafting trees | Filters, credit and build-time totals | T-028 |
-| Mastery Helper | Rank-up advisor, Missing Primes | Completion odds from owned relics | T-029 |
-| Stats | Currency chart, trade log | CSV/JSON export | T-030 |
+| Relic Planner: squad size, refinement, 7 sorts, filters, "at least one" odds | Done (squad 1–4, refinement, 7 sorts, 4 filters, odds per drop, synced with overlay) | Favourites | T-023 |
+| Relic Recommendation overlay | Done (labels every visible relic + ranked top-7 owned relics card for the fissure's era) | In-game check | T-024 |
+| Relic Rewards overlay | Done (plat, ducats, full set plat, owned/needed per part, mastered, vaulted, best pick) | In-game check | T-025 |
+| Warframe.Market tab | Done (orders, edit, Sold 1, `!` owned-vs-listed audit, lowest price per order, total listed value, confirmed bulk show/hide/delete) | Live OAuth write check (T-011) | T-026 |
+| Inventory tab | Done (scanned list, sets, CSV, 6 filters, lazy live WTS/WTB per visible row, filtered plat/ducat totals) | — | T-027 |
+| Foundry | Done (catalogue, crafting trees, 5 filters + favourites, blueprint/resource/credit/min-max build-time totals) | — | T-028 |
+| Mastery Helper | Done (rank-up advisor, Missing Primes live buyer, exact solo completion odds from owned relics + cheapest-first platinum sort) | — | T-029 |
+| Stats | Done (currency chart, trade log, local CSV & JSON export via Save panel) | — | T-030 |
 | Relic Inventory API | — | Optional import from AlecaFrame users' public token | T-031 (decision) |
 
 **Where RelicLens already leads:** the value model is documented (D-014), all analytics are free, detected trades wait until they complete, and listing changes always ask first.

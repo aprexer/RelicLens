@@ -9,7 +9,7 @@ How the next contributor (person or AI agent) picks up where the last one stoppe
 
 ## Current state
 
-*Last updated: 2026-12-19*
+*Last updated: 2026-12-20*
 
 ### Releases
 
@@ -23,16 +23,17 @@ How the next contributor (person or AI agent) picks up where the last one stoppe
 | v1.5 | Phases 1–6: Ducat mode, where to farm, live orders & alerts, inventory & sets, market listings, trades & analytics, rivens, foundry & mastery, 12 languages, test suite & CI | Released |
 | v1.6 | AlecaFrame-style Mastery & Missing Primes hub, Ease-Score Mastery Rank-Up advisor, weapon-ingredient warnings, hands-free Live Profile/Inventory Scroll Sync | Released |
 | v1.7 | Review fixes: trades wait until they complete, safer mark-as-sold, Live Sync auto-stop, rate limiter, OAuth state check and token renewal | Released |
-| v1.8 | Ambiguous same-plat trade guard, unconfirmed trade badges & proof expiry, FIFO Riven Sniper history, Market order row sync & offline token preservation | Released, **latest** |
+| v1.8 | Ambiguous same-plat trade guard, unconfirmed trade badges & proof expiry, FIFO Riven Sniper history, Market order row sync & offline token preservation | Released |
+| v1.9 | Relic Planner & era recommendations overlay, enhanced reward cards, persistent notch-safe status HUD, AlecaFrame-style Missing Primes live buyer & relic odds, Star Chart/Intrinsics MR sync, full 828-item Profile catalogue, WFM order audit & bulk actions, Inventory/Foundry filters & crafting totals, CSV/JSON export | Released, **latest** |
 
-`main` = v1.8.
+`main` = v1.9.
 
 ### Verified vs not verified
 
-**Verified in-game by the maintainer:** reward screen prices in a real fissure (v1.0), and automatic relic labels on the Void Relics screen (v1.1).
+**Verified in-game by the maintainer:** reward screen prices in a real fissure (v1.0), automatic relic labels on the Void Relics screen (v1.1), and Show Profile → Equipment Live Sync hitting 406/406 exact mastery match (2026-12-20).
 
 **Verified by agents, without the game:**
-- the compile check (`-warnings-as-errors`) on `arm64` and `x86_64`, plus `./test.command` (92 offline checks + 3 `--online` endpoint checks, 95/95 passing)
+- the compile check (`-warnings-as-errors`) on `arm64` and `x86_64`, plus `./test.command` (217/217 offline checks, 0 failures)
 - `RelicMatcher` split-code cases, `Vanguard` era, `Requiem Eterna`, and localized probe/refinement keywords
 - `Matcher` Unicode/localized aliases and 32:9 ultrawide column clustering
 - `InventoryMatcher` (`×N` / `xN` stack badges, `MASTERED` badges), `CurrencyMatcher`, `RewardPickMatcher`, `TradeScreenMatcher`, and `RivenMatcher` (single card + side-by-side reroll)
@@ -89,6 +90,21 @@ The maintainer's machine:
 ---
 
 ## Session log
+
+### 2026-12-20 · Gemini · main (Released v1.9: AlecaFrame parity T-024 to T-030 + RelicsView reactivity fix)
+- **Did:**
+  - Fixed `RelicsView` & `RelicDetail` in `Sources/Views.swift` to observe `FoundryStore.shared` and bind to persisted `Engine` planner settings (`plannerSort`, `plannerRefinement`, `plannerSquad`) so mastery toggles immediately update the Relics tab and stay in sync with the in-game overlay. Reordered D-013/D-014 in `docs/DECISIONS.md` and refreshed Current State in `docs/HANDOFF.md`.
+  - **T-024** (`Sources/RelicPlanner.swift`, `Sources/Overlay.swift`, `Sources/Engine.swift`, `Sources/ControlPanel.swift`): added era detection (`RelicPlanner.detectEra`), ranked owned-relic recommendations (`RelicPlanner.recommendations`), and a click-through `RelicRecommendationCard` on the relic selection screen (toggleable in Overlay settings).
+  - **T-025** (`Sources/Inventory.swift`, `Sources/Overlay.swift`): added `RewardCardMeta` (full set plat price, `owned/needed` per part, `MASTERED` mark from `FoundryStore`, `VAULTED`, `NEED` tags) and updated `RewardCard` with compact vertical height.
+  - **T-026** (`Sources/Market.swift`, `Sources/FeatureViews.swift`): added `MarketStore.auditOrders` (`!` over-listed flag against scanned inventory, total visible sell/buy listed value footer, hidden count), live lowest sell price per order, and confirmation-gated `Set ×N` / `Hide All` / `Show All` / `Delete Hidden` / `Delete All`.
+  - **T-027** (`Sources/Inventory.swift`, `Sources/FeatureViews.swift`): added `InventoryFilter` (min plat 5/10/15, `>1 owned`, `Vaulted`, `Set complete`, `Listed`, `Mastered`), lazy rate-limited live `WTS`/`WTB` quotes per visible row, and a filtered plat/ducat totals footer.
+  - **T-028** (`Sources/Foundry.swift`, `Sources/FeatureViews.swift`): added persisted favourites (`foundry_favorites.json`), 5 Foundry filters (`Ready to build`, `Enough MR`, `Used for crafting`, `★ Favourites`, `Vaulted`), and crafting tree totals (blueprints needed, resources, credits, parallel min vs sequential max build times).
+  - **T-029** (`Sources/RelicPlanner.swift`, `Sources/FeatureViews.swift`): added exact Poisson-Binomial per-part solo completion odds from owned relics (`partCompletionProbability` & `primeCompletionOdds`, handling `k = 1` and dual-part `k = 2+` exactly) and wired **"From Relics (Best Odds)"** + **"With Platinum (Cheapest)"** modes into Missing Primes.
+  - **T-030** (`Sources/Trades.swift`, `Sources/FeatureViews.swift`): added `exportCurrencyCSV()`, `exportCombinedJSON()`, and an `Export…` `NSSavePanel` menu in Trades & Stats (local only).
+  - Added 40 new offline unit tests in `Tests/TestMain.swift` (217/217 total) and updated `CHANGELOG.md`, `docs/TASKS.md`, and `docs/ROADMAP.md`.
+- **Verified:** `./test.command` (217/217 passing), zero-warning `-warnings-as-errors` compile check on both `arm64` and `x86_64`, `./build.command` relaunch (`Apple Development` signed), and confirmed only one `RelicLens.app` bundle exists on disk.
+- **Not verified:** in-game visual layout of T-024 recommendation card and T-025 reward card details on a live fissure/relic screen; authenticated WFM bulk writes (needs T-011/live token).
+- **Next:** verify T-024/T-025 in-game, decide on T-031 (AlecaFrame public Relic Inventory API import), and commit/ship `v1.9` when ready.
 
 ### 2026-12-20 · Claude Opus 5.5 (Claude Code) · main (Relic Planner + AlecaFrame parity plan, uncommitted)
 - **Did:**

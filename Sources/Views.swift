@@ -98,11 +98,10 @@ func liveRelicPlannerContext(_ store: DataStore) -> RelicPlannerContext {
 
 struct RelicsView: View {
     @EnvironmentObject var store: DataStore
+    @EnvironmentObject var engine: Engine
     @ObservedObject private var inventory = InventoryStore.shared
+    @ObservedObject private var foundry = FoundryStore.shared
     @State private var query = ""
-    @State private var sort: RelicPlannerSort = .platProfit
-    @State private var refinement: Refinement = .radiant
-    @State private var squad = 4
     @State private var filter = RelicPlannerFilter()
     @State private var selection: String?
 
@@ -115,10 +114,11 @@ struct RelicsView: View {
             if r.drops.contains(where: { $0.name.lowercased().contains(q) }) { return true }
             return store.farmLocations(for: r.id).contains { $0.place.lowercased().contains(q) }
         }
-        return RelicPlanner.sorted(list, sort: sort, ref: refinement, squad: squad, ctx: ctx)
+        return RelicPlanner.sorted(list, sort: engine.plannerSort, ref: engine.plannerRefinement, squad: engine.plannerSquad, ctx: ctx)
     }
 
     var body: some View {
+        let _ = foundry.mastered.count
         let ctx = liveRelicPlannerContext(store)
         let list = filtered(ctx)
         HSplitView {
@@ -126,20 +126,20 @@ struct RelicsView: View {
                 TextField("Search relic (Axi A1), drop (Nikana Prime) or mission (Apollo)", text: $query)
                     .textFieldStyle(.roundedBorder)
                 HStack {
-                    Picker("Sort", selection: $sort) {
+                    Picker("Sort", selection: $engine.plannerSort) {
                         ForEach(RelicPlannerSort.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .frame(width: 260)
                     Spacer()
                 }
                 HStack {
-                    Picker("", selection: $refinement) {
+                    Picker("", selection: $engine.plannerRefinement) {
                         ForEach(Refinement.allCases) { Text($0.label).tag($0) }
                     }
                     .labelsHidden()
                     .frame(width: 120)
-                    .help("Refinement used for the values")
-                    Picker("Squad", selection: $squad) {
+                    .help("Refinement used for the values (also drives the in-game relic recommendation list)")
+                    Picker("Squad", selection: $engine.plannerSquad) {
                         ForEach(1...4, id: \.self) { Text("\($0)").tag($0) }
                     }
                     .frame(width: 110)
@@ -162,12 +162,12 @@ struct RelicsView: View {
                         let owned = ctx.ownedRelic(r.id)
                         if owned > 0 { Text("×\(owned)").font(.caption).foregroundStyle(.cyan) }
                         Spacer()
-                        Text(RelicPlanner.label(r, sort: sort, ref: refinement, squad: squad, ctx: ctx))
+                        Text(RelicPlanner.label(r, sort: engine.plannerSort, ref: engine.plannerRefinement, squad: engine.plannerSquad, ctx: ctx))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
-                Text("\(list.count) relics · values are the expected best reward when \(squad == 1 ? "you crack it alone" : "\(squad) players crack it")")
+                Text("\(list.count) relics · values are the expected best reward when \(engine.plannerSquad == 1 ? "you crack it alone" : "\(engine.plannerSquad) players crack it")")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -175,7 +175,7 @@ struct RelicsView: View {
 
             Group {
                 if let id = selection, let r = store.relicByID[id] {
-                    RelicDetail(relic: r, squad: squad, refinement: refinement)
+                    RelicDetail(relic: r, squad: engine.plannerSquad, refinement: engine.plannerRefinement)
                 } else {
                     Text("Pick a relic to see its drops, plat/ducat value, and where to farm it")
                         .foregroundStyle(.secondary)
@@ -190,6 +190,7 @@ struct RelicsView: View {
 struct RelicDetail: View {
     @EnvironmentObject var store: DataStore
     @ObservedObject private var inventory = InventoryStore.shared
+    @ObservedObject private var foundry = FoundryStore.shared
     let relic: Relic
     var squad: Int = 4
     var refinement: Refinement = .radiant

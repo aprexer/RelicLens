@@ -103,6 +103,12 @@ struct TradingAnalytics: Equatable, Sendable {
     let topPartners: [PartnerTradeStat]
 }
 
+struct TradeHistoryExportPayload: Codable, Sendable {
+    let exportedAt: Date
+    let trades: [TradeRecord]
+    let currencyHistory: [CurrencySnapshot]
+}
+
 @MainActor
 final class TradeStore: ObservableObject {
     static let shared = TradeStore()
@@ -368,6 +374,25 @@ final class TradeStore: ObservableObject {
             lines.append("\(iso.string(from: tr.timestamp)),\"\(partner)\",\"\(given)\",\(tr.platGiven),\"\(recv)\",\(tr.platReceived),\(tr.netPlat),\"\(note)\"")
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Exports Credits & Platinum history as CSV (`Timestamp,Credits,Platinum`) (T-030).
+    func exportCurrencyCSV() -> String {
+        let iso = ISO8601DateFormatter()
+        var lines = ["Timestamp,Credits,Platinum"]
+        for snap in currencyHistory {
+            lines.append("\(iso.string(from: snap.timestamp)),\(snap.credits),\(snap.platinum)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Exports both trades and currency history as pretty-printed ISO-8601 JSON (T-030).
+    func exportCombinedJSON(now: Date = Date()) -> Data {
+        let payload = TradeHistoryExportPayload(exportedAt: now, trades: trades, currencyHistory: currencyHistory)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        return (try? enc.encode(payload)) ?? Data("{}".utf8)
     }
 
     // MARK: Opt-in Local Proof Snapshots

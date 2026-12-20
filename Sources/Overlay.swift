@@ -34,10 +34,17 @@ final class OverlayController: ObservableObject {
         present(AnyView(view), in: Self.appKitRect(cg), seconds: seconds, mode: .rewards)
     }
 
-    /// Relic labels. `seconds == nil` keeps them up until the live scanner removes them.
-    func showRelics(grid: [RelicSpot], selected: RelicDetailInfo?, frame cg: CGRect, showDetail: Bool, seconds: Double?) {
+    /// Relic labels + optional ranked owned-relic recommendation list (T-024).
+    /// `seconds == nil` keeps them up until the live scanner removes them.
+    func showRelics(grid: [RelicSpot], selected: RelicDetailInfo?, frame cg: CGRect, showDetail: Bool,
+                    recommendations: [RelicRecommendationItem] = [], recommendationTitle: String = "",
+                    recommendationSubtitle: String = "", seconds: Double?) {
         activeSummary = "\(grid.count) relic\(grid.count == 1 ? "" : "s") labelled"
-        let view = AnyView(RelicOverlayView(spots: grid, detail: showDetail ? selected : nil))
+        let view = AnyView(RelicOverlayView(spots: grid,
+                                            detail: showDetail ? selected : nil,
+                                            recommendations: recommendations,
+                                            recommendationTitle: recommendationTitle,
+                                            recommendationSubtitle: recommendationSubtitle))
         present(view, in: Self.appKitRect(cg), seconds: seconds, mode: .relics)
     }
 
@@ -123,21 +130,22 @@ struct OverlayView: View {
     var body: some View {
         let inv = InventoryStore.shared
         let store = DataStore.shared
+        let foundry = FoundryStore.shared
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 Color.clear
                 ForEach(matches) { m in
-                    let owned = inv.ownedCount(for: m.item.name)
+                    let meta = inv.rewardCardMeta(for: m.item.name, using: store, isMastered: { foundry.isMastered($0) })
                     let setHint = inv.counts.isEmpty ? nil : inv.setHint(for: m.item.name, using: store)
                     RewardCard(match: m,
                                isBest: m.id == bestID,
                                ducatMode: pickMode == .ducats,
                                warnHighPlat: pickMode == .ducats && (m.item.plat ?? 0) >= ducatPlatWarn,
-                               ownedCount: owned,
+                               meta: meta,
                                setHint: setHint)
                         .frame(width: min(244, geo.size.width / 4.5))
                         .position(x: m.rect.midX * geo.size.width,
-                                  y: min(geo.size.height - 90, m.rect.maxY * geo.size.height + 82))
+                                  y: min(geo.size.height - 96, m.rect.maxY * geo.size.height + 86))
                 }
             }
         }
@@ -149,70 +157,95 @@ struct RewardCard: View {
     let isBest: Bool
     let ducatMode: Bool
     let warnHighPlat: Bool
-    let ownedCount: Int
+    let meta: RewardCardMeta
     let setHint: String?
 
     var body: some View {
         let it = match.item
-        VStack(spacing: 3) {
+        VStack(spacing: 2.5) {
             if isBest {
                 Text(ducatMode ? "★ BEST DUCATS" : "★ BEST PICK")
-                    .font(.system(size: 11, weight: .heavy))
+                    .font(.system(size: 10.5, weight: .heavy))
                     .foregroundStyle(.yellow)
             }
             if ducatMode {
                 Text("\(it.ducats.map(String.init) ?? "0") ducats")
-                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(fmtPlat(it.plat))
                     Text("vol \(it.volume.map(String.init) ?? "–")")
+                    if let sp = meta.fullSetPlat, sp > 0 {
+                        Text("· Set \(Int(sp.rounded()))p").foregroundStyle(.yellow.opacity(0.9))
+                    }
                 }
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
             } else {
                 Text(fmtPlat(it.plat))
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .font(.system(size: 21, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                HStack(spacing: 8) {
-                    Text("\(it.ducats.map(String.init) ?? "–") ducats")
+                HStack(spacing: 6) {
+                    Text("\(it.ducats.map(String.init) ?? "–") duc")
                     Text("vol \(it.volume.map(String.init) ?? "–")")
+                    if let sp = meta.fullSetPlat, sp > 0 {
+                        Text("· Set \(Int(sp.rounded()))p").foregroundStyle(.yellow.opacity(0.9))
+                    }
                 }
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
             }
             if warnHighPlat {
                 Text("⚠︎ SELL FOR PLAT (\(fmtPlat(it.plat)))")
-                    .font(.system(size: 9.5, weight: .heavy))
+                    .font(.system(size: 9, weight: .heavy))
                     .foregroundStyle(.red)
             }
-            HStack(spacing: 6) {
-                if it.vaulted {
+            // Compact metadata badges (T-025): owned/needed, vaulted, mastered, or set need
+            HStack(spacing: 5) {
+                if meta.isVaulted {
                     Text("VAULTED")
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: 9, weight: .heavy))
                         .foregroundStyle(.orange)
                 }
-                if ownedCount > 0 {
-                    Text("OWNED ×\(ownedCount)")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.cyan)
+                if meta.isMastered {
+                    Text("MASTERED")
+                        .font(.system(size: 9, weight: .heavy))
+                        .foregroundStyle(.yellow)
                 }
-                if let setHint {
+                if let ownText = meta.ownedNeededText {
+                    let satisfied = (meta.requiredCount ?? 1) <= meta.ownedCount
+                    Text("OWN \(ownText)")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(satisfied ? .cyan : .white.opacity(0.78))
+                }
+                if let setHint, !meta.isMastered {
                     Text(setHint)
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.green)
+                        .lineLimit(1)
+                } else if meta.needsForUnmasteredSet && meta.ownedCount == 0 {
+                    Text("NEED")
+                        .font(.system(size: 9, weight: .heavy))
                         .foregroundStyle(.green)
                 }
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+
             Text(it.name)
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.7))
+                .font(.system(size: 9.5))
+                .foregroundStyle(.white.opacity(0.72))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .padding(.horizontal, 9)
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.84)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.86)))
         .overlay(RoundedRectangle(cornerRadius: 10)
             .stroke(isBest ? Color.yellow : Color.white.opacity(0.25), lineWidth: isBest ? 2.5 : 1))
     }
@@ -236,6 +269,9 @@ func pct(_ p: Double) -> String {
 struct RelicOverlayView: View {
     let spots: [RelicSpot]
     let detail: RelicDetailInfo?
+    var recommendations: [RelicRecommendationItem] = []
+    var recommendationTitle: String = ""
+    var recommendationSubtitle: String = ""
 
     var body: some View {
         GeometryReader { geo in
@@ -254,8 +290,85 @@ struct RelicOverlayView: View {
                         .position(x: min(max(d.rect.midX * geo.size.width, cardWidth / 2 + 8), geo.size.width - cardWidth / 2 - 8),
                                   y: min(max(d.rect.maxY * geo.size.height + 165, 180), geo.size.height - 180))
                 }
+                if !recommendations.isEmpty {
+                    let recWidth: CGFloat = 248
+                    // Place in the bottom-right when a right-side relic detail card is open, otherwise top-right.
+                    let yPos: CGFloat = detail != nil
+                        ? max(220, geo.size.height - 132)
+                        : min(geo.size.height - 140, 210)
+                    RelicRecommendationCard(title: recommendationTitle,
+                                            subtitle: recommendationSubtitle,
+                                            items: recommendations)
+                        .frame(width: recWidth)
+                        .position(x: geo.size.width - recWidth / 2 - 14, y: yPos)
+                }
             }
         }
+    }
+}
+
+/// Click-through ranked list of your best owned relics in the current fissure's era (T-024).
+struct RelicRecommendationCard: View {
+    let title: String
+    let subtitle: String
+    let items: [RelicRecommendationItem]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: .heavy))
+                    .foregroundStyle(.yellow)
+                Spacer()
+                Text("OWNED")
+                    .font(.system(size: 8.5, weight: .heavy))
+                    .foregroundStyle(.cyan)
+            }
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+            }
+            Divider().overlay(Color.white.opacity(0.18))
+            ForEach(items) { item in
+                HStack(spacing: 5) {
+                    Text("#\(item.rank)")
+                        .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                        .foregroundStyle(item.rank == 1 ? .green : .white.opacity(0.65))
+                        .frame(width: 18, alignment: .leading)
+                    Circle()
+                        .fill(item.isVisibleOnScreen ? Color.green : Color.white.opacity(0.28))
+                        .frame(width: 5, height: 5)
+                    Text(item.relic.id)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if item.relic.vaulted {
+                        Text("V")
+                            .font(.system(size: 8, weight: .heavy))
+                            .foregroundStyle(.orange)
+                    }
+                    Text("×\(item.ownedCount)")
+                        .font(.system(size: 9, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.cyan)
+                    Spacer(minLength: 2)
+                    Text(item.metricLabel)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(item.rank == 1 ? .yellow : .white.opacity(0.88))
+                        .lineLimit(1)
+                }
+            }
+            Text("Green dot = visible now · dim = scroll to find")
+                .font(.system(size: 8))
+                .foregroundStyle(.white.opacity(0.5))
+                .padding(.top, 1)
+        }
+        .padding(9)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.88)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.yellow.opacity(0.45), lineWidth: 1))
     }
 }
 

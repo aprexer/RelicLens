@@ -68,6 +68,57 @@ struct InventoryTotals: Equatable, Sendable {
     let completeSetsCount: Int
 }
 
+/// Rich reward-card metadata (T-025): full set plat, owned/needed per part, mastered and vaulted flags.
+struct RewardCardMeta: Equatable, Sendable {
+    let setName: String?
+    let fullSetPlat: Double?
+    let ownedCount: Int
+    let requiredCount: Int?
+    let setOwnedUnits: Int
+    let setTotalUnits: Int
+    let isMastered: Bool
+    let isVaulted: Bool
+
+    /// Compact `owned/needed` pill (e.g. `1/1`, `0/2`) or `OWNED ×N` for standalone items like Forma.
+    var ownedNeededText: String? {
+        if let req = requiredCount {
+            return "\(ownedCount)/\(req)"
+        }
+        return ownedCount > 0 ? "×\(ownedCount)" : nil
+    }
+
+    var needsForUnmasteredSet: Bool {
+        guard let req = requiredCount else { return false }
+        return !isMastered && ownedCount < req
+    }
+}
+
+/// Filters for the Inventory tab (T-027).
+struct InventoryFilter: Equatable, Sendable {
+    var query: String = ""
+    var minPlat: Double = 0
+    var moreThanOne: Bool = false
+    var vaultedOnly: Bool = false
+    var setCompleteOnly: Bool = false
+    var listingPlacedOnly: Bool = false
+    var masteredOnly: Bool = false
+}
+
+struct InventoryDisplayRow: Identifiable, Equatable, Sendable {
+    var id: String { name }
+    let name: String
+    let count: Int
+    let avgPlat: Double
+    let ducats: Int
+    let vaulted: Bool
+    let setComplete: Bool
+    let hasActiveListing: Bool
+    let isMastered: Bool
+
+    var totalPlat: Double { avgPlat * Double(count) }
+    var totalDucats: Int { ducats * count }
+}
+
 @MainActor
 final class InventoryStore: ObservableObject {
     static let shared = InventoryStore()
@@ -244,6 +295,92 @@ final class InventoryStore: ObservableObject {
             return "NEED (\(prog.ownedUnitsTowardNext)/\(prog.totalRequiredUnits) SET)"
         }
         return nil
+    }
+
+    /// Full reward-card context (T-025): full set plat price, owned/needed per part (`1/1`),
+    /// mastered state (from `FoundryStore`), and vaulted flag.
+    func rewardCardMeta(for itemName: String, using store: DataStore, isMastered: (String) -> Bool) -> RewardCardMeta {
+        let owned = ownedCount(for: itemName)
+        let itemVaulted = store.items[itemName]?.vaulted ?? false
+        if let set = store.sets.first(where: { $0.parts.contains(where: { $0.name == itemName }) }),
+           let part = set.parts.first(where: { $0.name == itemName }) {
+            let prog = computeProgress(for: set, using: store)
+            return RewardCardMeta(setName: set.id,
+                                  fullSetPlat: prog.setPlat,
+                                  ownedCount: owned,
+                                  requiredCount: max(1, part.requiredCount),
+                                  setOwnedUnits: prog.completeSetsCount > 0 ? prog.totalRequiredUnits : prog.ownedUnitsTowardNext,
+                                  setTotalUnits: prog.totalRequiredUnits,
+                                  isMastered: isMastered(set.id),
+                                  isVaulted: itemVaulted || set.vaulted)
+        }
+        return RewardCardMeta(setName: nil,
+                              fullSetPlat: nil,
+                              ownedCount: owned,
+                              requiredCount: nil,
+                              setOwnedUnits: 0,
+                              setTotalUnits: 0,
+                              isMastered: false,
+                              isVaulted: itemVaulted)
+    }
+
+    /// Filters owned inventory rows for the Inventory tab (T-027).
+    func filteredRows(filter: InventoryFilter,
+                      using store: DataStore,
+                      isMastered: (String) -> Bool,
+                      activeListingNames: Set<String>) -> [InventoryDisplayRow] {
+        let q = filter.query.trimmingCharacters(in: .whitespaces).lowercased()
+        let lowerListings = Set(activeListingNames.map { $0.lowercased() })
+
+        // Precompute set membership & completion once so filtering is O(N).
+        var setForPart: [String: PrimeSet] = [:]
+        var completeSetIDs = Set<String>()
+        for s in store.sets {
+            let prog = computeProgress(for: s, using: store)
+            if prog.completeSetsCount > 0 { completeSetIDs.insert(s.id) }
+            for p in s.parts { setForPart[p.name] = s }
+        }
+
+        return counts.compactMap { name, count -> InventoryDisplayRow? in
+            guard count > 0 else { return nil }
+            if !q.isEmpty && !name.lowercased().contains(q) { return nil }
+
+            let avgPlat = store.priceMap[name]?.plat ?? store.items[name]?.plat ?? 0
+            let ducats = store.items[name]?.ducats ?? 0
+            let owningSet = setForPart[name]
+            let vaulted = store.items[name]?.vaulted ?? owningSet?.vaulted ?? false
+            let setComplete = owningSet.map { completeSetIDs.contains($0.id) } ?? false
+            let listed = lowerListings.contains(name.lowercased())
+                || (owningSet.map { lowerListings.contains($0.setMarketName.lowercased()) } ?? false)
+            let mastered = owningSet.map { isMastered($0.id) } ?? isMastered(name)
+
+            if filter.minPlat > 0 && avgPlat < filter.minPlat { return nil }
+            if filter.moreThanOne && count <= 1 { return nil }
+            if filter.vaultedOnly && !vaulted { return nil }
+            if filter.setCompleteOnly && !setComplete { return nil }
+            if filter.listingPlacedOnly && !listed { return nil }
+            if filter.masteredOnly && !mastered { return nil }
+
+            return InventoryDisplayRow(name: name,
+                                       count: count,
+                                       avgPlat: avgPlat,
+                                       ducats: ducats,
+                                       vaulted: vaulted,
+                                       setComplete: setComplete,
+                                       hasActiveListing: listed,
+                                       isMastered: mastered)
+        }
+        .sorted {
+            if abs($0.totalPlat - $1.totalPlat) > 0.01 { return $0.totalPlat > $1.totalPlat }
+            return $0.name < $1.name
+        }
+    }
+
+    static func filteredTotals(_ rows: [InventoryDisplayRow]) -> (items: Int, units: Int, plat: Double, ducats: Int) {
+        let units = rows.reduce(0) { $0 + $1.count }
+        let plat = rows.reduce(0.0) { $0 + $1.totalPlat }
+        let ducats = rows.reduce(0) { $0 + $1.totalDucats }
+        return (rows.count, units, plat, ducats)
     }
 
     // MARK: CSV Import / Export

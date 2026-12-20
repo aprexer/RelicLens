@@ -142,4 +142,167 @@ enum RelicPlanner {
         case .platProfit, .name: return String(format: "%.1fp", value(r, ref, squad: squad, ducats: false, ctx: ctx))
         }
     }
+
+    // MARK: - T-024: In-Game Relic Recommendation List
+
+    /// Detects the fissure's era from visible grid relics (returns nil when multiple eras are mixed).
+    static func detectEra(from hits: [RelicHit]) -> String? {
+        guard !hits.isEmpty else { return nil }
+        var counts: [String: Int] = [:]
+        for h in hits {
+            if let era = h.relicID.split(separator: " ").first.map(String.init), !era.isEmpty {
+                counts[era, default: 0] += 1
+            }
+        }
+        guard let top = counts.max(by: { $0.value < $1.value }) else { return nil }
+        return Double(top.value) / Double(hits.count) >= 0.70 ? top.key : nil
+    }
+
+    /// Top `limit` owned relics (optionally filtered to the fissure's era) ranked by the Relic Planner's
+    /// active sort, refinement, and squad size, flagging which ones are currently visible on screen.
+    static func recommendations(relics: [Relic],
+                                era: String?,
+                                visibleIDs: Set<String>,
+                                sort: RelicPlannerSort,
+                                ref: Refinement,
+                                squad: Int,
+                                limit: Int = 7,
+                                ctx: RelicPlannerContext) -> [RelicRecommendationItem] {
+        let pool = relics.filter { r in
+            guard ctx.ownedRelic(r.id) > 0 else { return false }
+            if let era {
+                let relicEra = r.id.split(separator: " ").first.map(String.init) ?? ""
+                return relicEra.caseInsensitiveCompare(era) == .orderedSame
+            }
+            return true
+        }
+        guard !pool.isEmpty else { return [] }
+        let ranked = sorted(pool, sort: sort, ref: ref, squad: squad, ctx: ctx)
+        return ranked.prefix(max(1, limit)).enumerated().map { idx, r in
+            RelicRecommendationItem(rank: idx + 1,
+                                    relic: r,
+                                    ownedCount: ctx.ownedRelic(r.id),
+                                    metricLabel: label(r, sort: sort, ref: ref, squad: squad, ctx: ctx),
+                                    platValue: value(r, ref, squad: squad, ducats: false, ctx: ctx),
+                                    ducatValue: value(r, ref, squad: squad, ducats: true, ctx: ctx),
+                                    isVisibleOnScreen: visibleIDs.contains(r.id))
+        }
+    }
+
+    // MARK: - T-029: Exact Per-Part Prime Completion Odds From Owned Relics
+
+    /// Exact solo probability of obtaining at least `missingCount` copies of a single part before
+    /// your owned relics run out, using Poisson-Binomial dynamic programming across all owned relics
+    /// that drop the part (supports both k = 1 and dual-part k = 2+ requirements with zero approximation).
+    static func partCompletionProbability(missingCount: Int, relicDrops: [(chance: Double, ownedCount: Int)]) -> Double {
+        if missingCount <= 0 { return 1.0 }
+        let totalCopies = relicDrops.reduce(0) { $0 + max(0, $1.ownedCount) }
+        if totalCopies < missingCount { return 0.0 }
+
+        var dp = [Double](repeating: 0.0, count: missingCount + 1)
+        dp[0] = 1.0
+        for entry in relicDrops {
+            let p = min(max(entry.chance, 0.0), 1.0)
+            let copies = max(0, entry.ownedCount)
+            guard copies > 0, p > 0 else { continue }
+            for _ in 0..<copies {
+                // Step backwards so each draw updates from the previous state.
+                dp[missingCount] = min(1.0, dp[missingCount] + dp[missingCount - 1] * p)
+                if missingCount >= 2 {
+                    for j in stride(from: missingCount - 1, through: 1, by: -1) {
+                        dp[j] = dp[j] * (1.0 - p) + dp[j - 1] * p
+                    }
+                }
+                dp[0] *= (1.0 - p)
+            }
+        }
+        return min(max(dp[missingCount], 0.0), 1.0)
+    }
+
+    /// Computes solo completion odds from owned relics for every unmastered Prime set, sorted most likely first.
+    static func primeCompletionOdds(sets: [PrimeSet],
+                                    mastered: Set<String>,
+                                    refinement: Refinement,
+                                    relicsDropping: (String) -> [(relic: Relic, rarity: Rarity)],
+                                    ownedItem: (String) -> Int,
+                                    ownedRelic: (String) -> Int) -> [PrimeRelicOdds] {
+        var results: [PrimeRelicOdds] = []
+        for pSet in sets where !mastered.contains(pSet.id) {
+            var partOdds: [PartRelicOdds] = []
+            var overall = 1.0
+            var relevantRelicIDs: Set<String> = []
+            var totalMissingUnits = 0
+
+            for part in pSet.parts {
+                let req = max(1, part.requiredCount)
+                let have = ownedItem(part.name)
+                let miss = max(0, req - have)
+                totalMissingUnits += miss
+                if miss == 0 {
+                    partOdds.append(PartRelicOdds(partName: part.name, missingCount: 0, probability: 1.0, ownedRelicsCount: 0))
+                    continue
+                }
+                let dropping = relicsDropping(part.name)
+                var dropsForDP: [(chance: Double, ownedCount: Int)] = []
+                var ownedForPart = 0
+                for (relic, rarity) in dropping {
+                    let count = ownedRelic(relic.id)
+                    guard count > 0 else { continue }
+                    // Normalise the relic's drop table just like expectedBest (D-014).
+                    let totalP = relic.drops.reduce(0.0) { $0 + refinement.chance($1.rarity) }
+                    let p = totalP > 0 ? refinement.chance(rarity) / totalP : refinement.chance(rarity)
+                    dropsForDP.append((p, count))
+                    ownedForPart += count
+                    relevantRelicIDs.insert(relic.id)
+                }
+                let prob = partCompletionProbability(missingCount: miss, relicDrops: dropsForDP)
+                overall *= prob
+                partOdds.append(PartRelicOdds(partName: part.name, missingCount: miss, probability: prob, ownedRelicsCount: ownedForPart))
+            }
+
+            let totalRelicCopies = relevantRelicIDs.reduce(0) { $0 + ownedRelic($1) }
+            results.append(PrimeRelicOdds(primeSet: pSet,
+                                          completionProbability: totalMissingUnits == 0 ? 1.0 : overall,
+                                          missingUnits: totalMissingUnits,
+                                          totalRelevantOwnedRelics: totalRelicCopies,
+                                          partOdds: partOdds))
+        }
+        return results.sorted { a, b in
+            if abs(a.completionProbability - b.completionProbability) > 1e-6 {
+                return a.completionProbability > b.completionProbability
+            }
+            if a.totalRelevantOwnedRelics != b.totalRelevantOwnedRelics {
+                return a.totalRelevantOwnedRelics > b.totalRelevantOwnedRelics
+            }
+            return a.primeSet.id < b.primeSet.id
+        }
+    }
+}
+
+struct RelicRecommendationItem: Identifiable, Sendable {
+    var id: String { relic.id }
+    let rank: Int
+    let relic: Relic
+    let ownedCount: Int
+    let metricLabel: String
+    let platValue: Double
+    let ducatValue: Double
+    let isVisibleOnScreen: Bool
+}
+
+struct PartRelicOdds: Identifiable, Equatable, Sendable {
+    var id: String { partName }
+    let partName: String
+    let missingCount: Int
+    let probability: Double
+    let ownedRelicsCount: Int
+}
+
+struct PrimeRelicOdds: Identifiable, Equatable, Sendable {
+    var id: String { primeSet.id }
+    let primeSet: PrimeSet
+    let completionProbability: Double
+    let missingUnits: Int
+    let totalRelevantOwnedRelics: Int
+    let partOdds: [PartRelicOdds]
 }

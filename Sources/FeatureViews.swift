@@ -53,25 +53,28 @@ private struct InventoryGridTab: View {
     @EnvironmentObject var store: DataStore
     @EnvironmentObject var engine: Engine
     @ObservedObject private var inventory = InventoryStore.shared
-    @State private var query = ""
+    @ObservedObject private var foundry = FoundryStore.shared
+    @ObservedObject private var market = MarketStore.shared
+    @State private var filter = InventoryFilter()
     @State private var addItemQuery = ""
     @State private var statusBanner: String?
     @State private var confirmClearInventory = false
 
-    private var ownedRows: [(name: String, count: Int, plat: Double, ducats: Int, vaulted: Bool)] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return inventory.counts.compactMap { name, count -> (String, Int, Double, Int, Bool)? in
-            guard count > 0 else { return nil }
-            if !q.isEmpty && !name.lowercased().contains(q) { return nil }
-            let p = store.priceMap[name]?.plat ?? store.items[name]?.plat ?? 0
-            let d = store.items[name]?.ducats ?? 0
-            let v = store.items[name]?.vaulted ?? false
-            return (name, count, p, d, v)
-        }
-        .sorted { ($0.2 * Double($0.1)) > ($1.2 * Double($1.1)) }
+    private var activeListingNames: Set<String> {
+        Set(market.myOrders.filter(\.visible).map(\.itemName))
+    }
+
+    private var ownedRows: [InventoryDisplayRow] {
+        let _ = foundry.mastered.count
+        return inventory.filteredRows(filter: filter,
+                                      using: store,
+                                      isMastered: { foundry.isMastered($0) },
+                                      activeListingNames: activeListingNames)
     }
 
     var body: some View {
+        let rows = ownedRows
+        let filteredTotals = InventoryStore.filteredTotals(rows)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button("Scan Inventory Page (Merge)") {
@@ -112,8 +115,15 @@ private struct InventoryGridTab: View {
             }
 
             HStack {
-                TextField("Filter owned items…", text: $query)
+                TextField("Filter owned items…", text: $filter.query)
                     .textFieldStyle(.roundedBorder)
+                Picker("Min plat", selection: $filter.minPlat) {
+                    Text("Any plat").tag(0.0)
+                    Text("≥ 5p").tag(5.0)
+                    Text("≥ 10p").tag(10.0)
+                    Text("≥ 15p").tag(15.0)
+                }
+                .frame(width: 145)
                 Menu("Add item manually…") {
                     ForEach(store.searchPrices(addItemQuery).prefix(30)) { row in
                         Button(row.name) { inventory.adjustCount(by: 1, for: row.name) }
@@ -122,43 +132,107 @@ private struct InventoryGridTab: View {
                 .frame(width: 170)
             }
 
-            if ownedRows.isEmpty {
-                Text("No inventory items recorded yet. Scan a Prime Parts page in Warframe or add items above.")
+            // T-027 AlecaFrame-style Inventory Filters
+            HStack(spacing: 12) {
+                Toggle(">1 owned", isOn: $filter.moreThanOne)
+                Toggle("Vaulted", isOn: $filter.vaultedOnly)
+                Toggle("Set complete", isOn: $filter.setCompleteOnly)
+                Toggle("Listed", isOn: $filter.listingPlacedOnly)
+                Toggle("Mastered", isOn: $filter.masteredOnly)
+                Spacer()
+                if filter != InventoryFilter() {
+                    Button("Reset filters") { filter = InventoryFilter() }
+                        .controlSize(.mini)
+                }
+            }
+            .toggleStyle(.checkbox)
+            .font(.caption)
+
+            if rows.isEmpty {
+                Text(inventory.counts.isEmpty
+                     ? "No inventory items recorded yet. Scan a Prime Parts page in Warframe or add items above."
+                     : "No owned items match the current filters.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(ownedRows, id: \.name) { r in
-                        HStack(spacing: 10) {
-                            Text(r.name).font(.callout.bold())
-                            if r.vaulted { Badge("VAULTED", .orange) }
-                            Spacer()
-                            Text("\(fmtPlat(r.plat)) ea")
-                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                            Text(r.ducats > 0 ? "\(r.ducats)d" : "")
-                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 38, alignment: .trailing)
-                            HStack(spacing: 4) {
-                                Button("–") { inventory.adjustCount(by: -1, for: r.name) }
-                                    .controlSize(.small)
-                                Text("×\(r.count)")
-                                    .font(.callout.bold())
-                                    .monospacedDigit()
-                                    .frame(width: 38, alignment: .center)
-                                Button("+") { inventory.adjustCount(by: 1, for: r.name) }
-                                    .controlSize(.small)
-                            }
-                            Button("List…") {
-                                ControlPanel.shared.openMarketListing(for: r.name)
-                            }
-                            .controlSize(.small)
-                        }
+                    ForEach(rows) { r in
+                        InventoryItemRow(row: r)
                     }
                 }
             }
+
+            // T-027 Filtered Totals Footer
+            HStack {
+                Text("Showing \(filteredTotals.items) item\(filteredTotals.items == 1 ? "" : "s") (\(filteredTotals.units) total units)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("Filtered total: ~\(fmtPlat(filteredTotals.plat)) · \(filteredTotals.ducats) ducats")
+                    .font(.caption.bold())
+                    .monospacedDigit()
+                    .foregroundStyle(.yellow)
+            }
+            .padding(.top, 2)
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
+    }
+}
+
+private struct InventoryItemRow: View {
+    let row: InventoryDisplayRow
+    @ObservedObject private var inventory = InventoryStore.shared
+    @ObservedObject private var market = MarketStore.shared
+
+    var body: some View {
+        let quote = market.liveQuotes[row.name]
+        HStack(spacing: 8) {
+            Text(row.name).font(.callout.bold())
+            if row.vaulted { Badge("VAULTED", .orange) }
+            if row.setComplete { Badge("SET READY", .green) }
+            if row.hasActiveListing { Badge("LISTED", .cyan) }
+            if row.isMastered { Badge("MASTERED", .yellow) }
+            Spacer()
+            // Live WTS (lowest sell) / WTB (highest buy) from cached top orders (fetched lazily for visible rows only)
+            HStack(spacing: 6) {
+                Text(quote?.wts.map { "WTS \($0)p" } ?? "WTS –")
+                    .font(.caption2.bold())
+                    .monospacedDigit()
+                    .foregroundStyle(quote?.wts != nil ? .green : .secondary)
+                    .frame(width: 56, alignment: .trailing)
+                Text(quote?.wtb.map { "WTB \($0)p" } ?? "WTB –")
+                    .font(.caption2.bold())
+                    .monospacedDigit()
+                    .foregroundStyle(quote?.wtb != nil ? .cyan : .secondary)
+                    .frame(width: 56, alignment: .trailing)
+            }
+            Text("\(fmtPlat(row.avgPlat)) avg")
+                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                .frame(width: 68, alignment: .trailing)
+            Text(row.ducats > 0 ? "\(row.ducats)d" : "")
+                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                .frame(width: 34, alignment: .trailing)
+            HStack(spacing: 4) {
+                Button("–") { inventory.adjustCount(by: -1, for: row.name) }
+                    .controlSize(.small)
+                Text("×\(row.count)")
+                    .font(.callout.bold())
+                    .monospacedDigit()
+                    .frame(width: 34, alignment: .center)
+                Button("+") { inventory.adjustCount(by: 1, for: row.name) }
+                    .controlSize(.small)
+            }
+            Button("List…") {
+                ControlPanel.shared.openMarketListing(for: row.name)
+            }
+            .controlSize(.small)
+        }
+        .task(id: row.name) {
+            // Only fetch live WTS/WTB for tradeable items (skip plain relics unless priced) while this row is visible.
+            guard !row.name.hasSuffix(" Relic") else { return }
+            await market.fetchQuoteIfNeeded(for: row.name)
+        }
     }
 }
 
@@ -361,18 +435,29 @@ private struct FissurePicksTab: View {
 struct MarketAccountView: View {
     @EnvironmentObject var store: DataStore
     @ObservedObject private var market = MarketStore.shared
+    @ObservedObject private var inventory = InventoryStore.shared
     @ObservedObject private var panelState = PanelState.shared
 
     @State private var tokenInput = ""
     @State private var errorMsg: String?
+    @State private var statusNote: String?
     @State private var itemToList = ""
     @State private var orderType = "sell"
     @State private var listPlat = "10"
     @State private var listQty = 1
     @State private var suggestionNote = ""
-    @State private var editingOrder: MyMarketOrder?
+    @State private var confirmHideAll = false
+    @State private var confirmShowAll = false
+    @State private var confirmDeleteHidden = false
+    @State private var confirmDeleteAll = false
+    @State private var checkingPrices = false
 
     var body: some View {
+        let audit = MarketStore.auditOrders(market.myOrders,
+                                            inventoryHasData: !inventory.counts.isEmpty,
+                                            ownedCount: { inventory.ownedCount(for: $0) })
+        let hiddenIDs = market.myOrders.filter { !$0.visible }.map(\.id)
+
         VStack(alignment: .leading, spacing: 10) {
             // Account Header
             HStack {
@@ -394,6 +479,9 @@ struct MarketAccountView: View {
 
             if let errorMsg {
                 Text(errorMsg).font(.caption).foregroundStyle(.orange)
+            }
+            if let statusNote {
+                Text(statusNote).font(.caption).foregroundStyle(.green)
             }
 
             if !market.isSignedIn {
@@ -433,8 +521,34 @@ struct MarketAccountView: View {
                     .padding(4)
                 }
 
-                // Active Listings
-                Text("Your listings (\(market.myOrders.count))").font(.headline)
+                // Active Listings + Bulk Actions (T-026 — every write asks for explicit confirmation)
+                HStack(spacing: 8) {
+                    Text("Your listings (\(market.myOrders.count))").font(.headline)
+                    if !audit.overListedOrderIDs.isEmpty {
+                        Badge("! \(audit.overListedOrderIDs.count) OVER-LISTED", .red)
+                    }
+                    Spacer()
+                    Button(checkingPrices ? "Checking…" : "Check Live Lowest") {
+                        Task { await checkLiveLowestForOrders() }
+                    }
+                    .controlSize(.small)
+                    .disabled(checkingPrices || market.myOrders.isEmpty)
+                    Button("Hide All") { confirmHideAll = true }
+                        .controlSize(.small)
+                        .disabled(market.isBusy || market.myOrders.allSatisfy { !$0.visible })
+                    Button("Show All") { confirmShowAll = true }
+                        .controlSize(.small)
+                        .disabled(market.isBusy || market.myOrders.allSatisfy(\.visible))
+                    if !hiddenIDs.isEmpty {
+                        Button("Delete Hidden (\(hiddenIDs.count))", role: .destructive) { confirmDeleteHidden = true }
+                            .controlSize(.small)
+                            .disabled(market.isBusy)
+                    }
+                    Button("Delete All", role: .destructive) { confirmDeleteAll = true }
+                        .controlSize(.small)
+                        .disabled(market.isBusy || market.myOrders.isEmpty)
+                }
+
                 if market.myOrders.isEmpty {
                     Text("No active orders returned by warframe.market.")
                         .foregroundStyle(.secondary)
@@ -442,15 +556,104 @@ struct MarketAccountView: View {
                 } else {
                     List {
                         ForEach(market.myOrders) { o in
-                            MyOrderRow(order: o, errorMsg: $errorMsg)
+                            let owned = inventory.ownedCount(for: o.itemName)
+                            let overListed = audit.overListedOrderIDs.contains(o.id)
+                            MyOrderRow(order: o,
+                                       ownedCount: owned,
+                                       isOverListed: overListed,
+                                       errorMsg: $errorMsg,
+                                       statusNote: $statusNote)
                         }
                     }
                 }
+
+                // T-026 Total Listed Value Footer
+                HStack(spacing: 12) {
+                    Text("Total listed value (sell): **\(audit.totalSellListedPlat.formatted())p** (\(audit.visibleSellCount) visible)")
+                        .font(.caption)
+                        .foregroundStyle(.yellow)
+                    if audit.visibleBuyCount > 0 {
+                        Text("· Buy orders: \(audit.totalBuyListedPlat.formatted())p (\(audit.visibleBuyCount))")
+                            .font(.caption).foregroundStyle(.cyan)
+                    }
+                    if audit.hiddenCount > 0 {
+                        Text("· \(audit.hiddenCount) hidden")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if inventory.counts.isEmpty {
+                        Text("Scan Inventory to flag over-listed orders (!)")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 2)
             }
         }
         .padding(12)
         .onAppear { consumePrefilledItem() }
         .onChange(of: panelState.prefilledListingItem) { _, _ in consumePrefilledItem() }
+        .alert("Hide all visible listings?", isPresented: $confirmHideAll) {
+            Button("Hide All") { Task { await runBulkVisibility(visible: false) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This sets visible = false on every currently visible warframe.market listing.")
+        }
+        .alert("Show all hidden listings?", isPresented: $confirmShowAll) {
+            Button("Show All") { Task { await runBulkVisibility(visible: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This sets visible = true on all \(audit.hiddenCount) hidden warframe.market listing(s).")
+        }
+        .alert("Delete all hidden listings?", isPresented: $confirmDeleteHidden) {
+            Button("Delete Hidden", role: .destructive) {
+                Task { await runBulkDelete(ids: hiddenIDs, adjective: "hidden ") }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Permanently deletes \(hiddenIDs.count) hidden warframe.market listing(s). This cannot be undone.")
+        }
+        .alert("Delete ALL warframe.market listings?", isPresented: $confirmDeleteAll) {
+            Button("Delete All", role: .destructive) {
+                Task { await runBulkDelete(ids: market.myOrders.map(\.id), adjective: "") }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Permanently deletes all \(market.myOrders.count) active and hidden warframe.market listings. This cannot be undone.")
+        }
+    }
+
+    private func runBulkVisibility(visible: Bool) async {
+        errorMsg = nil
+        do {
+            let n = try await market.setAllOrdersVisibility(visible: visible)
+            let plural = n == 1 ? "" : "s"
+            statusNote = visible
+                ? "Made \(n) listing\(plural) visible on warframe.market."
+                : "Hid \(n) listing\(plural) on warframe.market."
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
+    private func runBulkDelete(ids: [String], adjective: String) async {
+        errorMsg = nil
+        do {
+            let n = try await market.deleteOrders(ids: ids)
+            let plural = n == 1 ? "" : "s"
+            statusNote = "Deleted \(n) \(adjective)listing\(plural)."
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
+    private func checkLiveLowestForOrders() async {
+        checkingPrices = true
+        defer { checkingPrices = false }
+        let names = Array(Set(market.myOrders.map(\.itemName))).sorted()
+        for name in names {
+            if Task.isCancelled { return }
+            await market.fetchQuoteIfNeeded(for: name, force: true)
+        }
     }
 
     private func consumePrefilledItem() {
@@ -544,22 +747,50 @@ private struct SignInBox: View {
 
 private struct MyOrderRow: View {
     let order: MyMarketOrder
+    let ownedCount: Int
+    let isOverListed: Bool
     @ObservedObject private var market = MarketStore.shared
     @Binding var errorMsg: String?
+    @Binding var statusNote: String?
     @State private var platText: String = ""
     @State private var qty: Int = 1
+    @State private var confirmSyncOwned = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        let quote = market.liveQuotes[order.itemName]
+        HStack(spacing: 8) {
             Badge(order.type.uppercased(), order.type == "sell" ? .green : .cyan)
-            Text(order.itemName).font(.callout.bold())
+            if isOverListed {
+                Text("!")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .frame(width: 16, height: 16)
+                    .background(Circle().fill(Color.red))
+                    .help("Over-listed: listing ×\(order.quantity), but scanned inventory has ×\(ownedCount)")
+            }
+            Text(order.itemName).font(.callout.bold()).lineLimit(1)
             if !order.visible { Badge("HIDDEN", .gray) }
+            if let low = quote?.wts {
+                let undercut = order.type == "sell" && order.platinum > low
+                Text("Low \(low)p")
+                    .font(.caption2.bold())
+                    .monospacedDigit()
+                    .foregroundStyle(undercut ? .orange : .green)
+                    .help(undercut ? "Lowest online seller is \(low)p (your listing is \(order.platinum)p)" : "Competitive with lowest online seller (\(low)p)")
+            }
             Spacer()
+            if isOverListed {
+                Button(ownedCount > 0 ? "Set ×\(ownedCount)" : "Hide (0 owned)") {
+                    confirmSyncOwned = true
+                }
+                .controlSize(.mini)
+                .tint(.orange)
+            }
             TextField("Plat", text: $platText)
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 58)
+                .frame(width: 56)
             Stepper("×\(qty)", value: $qty, in: 1...999)
-                .frame(width: 88)
+                .frame(width: 84)
             Button("Save") {
                 if let p = Int(platText), p > 0 {
                     Task {
@@ -599,6 +830,26 @@ private struct MyOrderRow: View {
         }
         .onChange(of: order.platinum) { _, newPlat in platText = String(newPlat) }
         .onChange(of: order.quantity) { _, newQty in qty = newQty }
+        .task(id: order.id) {
+            await market.fetchQuoteIfNeeded(for: order.itemName)
+        }
+        .alert(ownedCount > 0 ? "Set listing quantity to \(ownedCount)?" : "Hide listing with 0 owned?",
+               isPresented: $confirmSyncOwned) {
+            Button(ownedCount > 0 ? "Set to ×\(ownedCount)" : "Hide Listing") {
+                Task {
+                    errorMsg = nil
+                    do {
+                        try await market.syncOrderQuantityToOwned(id: order.id, ownedCount: ownedCount)
+                        statusNote = ownedCount > 0
+                            ? "Updated \(order.itemName) listing quantity to ×\(ownedCount)."
+                            : "Hid \(order.itemName) listing (0 owned in inventory)."
+                    } catch { errorMsg = error.localizedDescription }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Scanned inventory shows ×\(ownedCount) of \(order.itemName), while this listing is for ×\(order.quantity).")
+        }
     }
 }
 
@@ -616,6 +867,7 @@ struct TradesAndStatsView: View {
     @ObservedObject private var market = MarketStore.shared
     @State private var showAddSheet = false
     @State private var errorMsg: String?
+    @State private var exportNote: String?
 
     var body: some View {
         let stats = trades.analytics()
@@ -679,6 +931,9 @@ struct TradesAndStatsView: View {
             if let errorMsg {
                 Text(errorMsg).font(.caption).foregroundStyle(.orange)
             }
+            if let exportNote {
+                Text(exportNote).font(.caption).foregroundStyle(.green)
+            }
 
             // Analytics Summary Cards
             HStack(spacing: 12) {
@@ -703,7 +958,28 @@ struct TradesAndStatsView: View {
                 Spacer()
                 Button("Log Trade Manually…") { showAddSheet = true }
                     .buttonStyle(.borderedProminent)
-                Button("Copy CSV") { copyToClipboard(trades.exportCSV()) }
+                Menu("Export…") {
+                    Button("Save Trades & Currency as JSON…") {
+                        saveExportFile(defaultName: "reliclens-trades.json",
+                                       contentType: .json,
+                                       data: trades.exportCombinedJSON())
+                    }
+                    Button("Save Trades as CSV…") {
+                        saveExportFile(defaultName: "reliclens-trades.csv",
+                                       contentType: .commaSeparatedText,
+                                       data: Data(trades.exportCSV().utf8))
+                    }
+                    Button("Save Currency History as CSV…") {
+                        saveExportFile(defaultName: "reliclens-currency.csv",
+                                       contentType: .commaSeparatedText,
+                                       data: Data(trades.exportCurrencyCSV().utf8))
+                    }
+                    Divider()
+                    Button("Copy Trades CSV to Clipboard") {
+                        copyToClipboard(trades.exportCSV())
+                        exportNote = "Copied trades CSV to clipboard."
+                    }
+                }
                 if engine.keepTradeProofs {
                     Button("Open Proof Folder") { NSWorkspace.shared.open(trades.proofsDir) }
                 }
@@ -779,6 +1055,23 @@ struct TradesAndStatsView: View {
         .padding(12)
         .sheet(isPresented: $showAddSheet) {
             ManualTradeSheet()
+        }
+    }
+
+    private func saveExportFile(defaultName: String, contentType: UTType, data: Data) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = defaultName
+        panel.allowedContentTypes = [contentType]
+        panel.canCreateDirectories = true
+        panel.level = aboveFullscreenLevel
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try data.write(to: url, options: .atomic)
+                errorMsg = nil
+                exportNote = "Saved export to \(url.lastPathComponent)"
+            } catch {
+                errorMsg = "Couldn't save export: \(error.localizedDescription)"
+            }
         }
     }
 }
@@ -1430,17 +1723,33 @@ private struct MissingPrimesTab: View {
     @EnvironmentObject var engine: Engine
     @ObservedObject private var foundry = FoundryStore.shared
     @ObservedObject private var inventory = InventoryStore.shared
+    @ObservedObject private var market = MarketStore.shared
     let rows: [PrimeProgressRow]
 
     @State private var query = ""
-    @State private var statusFilter = 0 // 0: Missing, 1: Ready, 2: 1-2 Missing, 3: Farmable/Owned Relics, 4: Cheap (<25p), 5: Mastered, 6: All
+    @State private var statusFilter = 0 // 0: Missing, 1: Ready, 2: 1-2 Missing, 3: Farmable/Owned Relics, 4: Cheap (<25p), 5: Favourites, 6: Mastered, 7: All
     @State private var category = "All"
-    @State private var sortMode = 0     // 0: Closest to Done, 1: Cheapest Plat to Finish, 2: Most Owned Relics, 3: Name
+    @State private var sortMode = 0     // 0: Closest, 1: With Platinum (Cheapest), 2: From Relics (Best Odds), 3: Most Owned Relics, 4: Name
     @State private var selectedID: String?
 
     private let categories = ["All", "Warframes", "Primary", "Secondary", "Melee", "Sentinels", "Archwing"]
 
-    private var filtered: [PrimeProgressRow] {
+    private func liveCostToFinish(_ r: PrimeProgressRow) -> Double {
+        var sum = 0.0
+        for p in r.parts where p.missingCount > 0 {
+            if let wts = market.liveQuotes[p.part.name]?.wts {
+                sum += Double(wts * p.missingCount)
+            } else {
+                sum += p.missingPlatCost
+            }
+        }
+        if r.ownedUnits == 0, let setWTS = market.liveQuotes[r.primeSet.setMarketName]?.wts, setWTS > 0, sum > 0 {
+            return min(Double(setWTS), sum)
+        }
+        return sum > 0 ? sum : r.platToFinish
+    }
+
+    private func filteredRows(oddsByID: [String: PrimeRelicOdds]) -> [PrimeProgressRow] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         var list = rows.filter { r in
             if category != "All" && r.primeSet.type != category { return false }
@@ -1454,7 +1763,8 @@ private struct MissingPrimesTab: View {
             case 2: return !r.isMastered && !r.isReadyToCraft && (r.requiredUnits - r.ownedUnits) <= 2 && r.ownedUnits > 0
             case 3: return !r.isMastered && (!r.primeSet.vaulted || r.hasUnvaultedRelicsForMissing || r.ownedRelicsForMissingCount > 0)
             case 4: return !r.isMastered && r.platToFinish > 0 && r.platToFinish <= 25
-            case 5: return r.isMastered
+            case 5: return foundry.isFavorite(r.primeSet.id)
+            case 6: return r.isMastered
             default: return true
             }
         }
@@ -1470,15 +1780,27 @@ private struct MissingPrimesTab: View {
                 }
                 return $0.platToFinish < $1.platToFinish
             }
-        case 1:
+        case 1: // T-029: With Platinum (cheapest missing parts first, using live sell quotes when cached)
             list.sort {
                 if $0.isReadyToCraft != $1.isReadyToCraft { return $0.isReadyToCraft }
-                let p0 = $0.platToFinish > 0 ? $0.platToFinish : 9999
-                let p1 = $1.platToFinish > 0 ? $1.platToFinish : 9999
+                let c0 = liveCostToFinish($0)
+                let c1 = liveCostToFinish($1)
+                let p0 = c0 > 0 ? c0 : 9999
+                let p1 = c1 > 0 ? c1 : 9999
                 if abs(p0 - p1) > 0.01 { return p0 < p1 }
                 return $0.primeSet.id < $1.primeSet.id
             }
-        case 2:
+        case 2: // T-029: From Relics (exact solo completion probability from owned relics, highest first)
+            list.sort {
+                let o0 = oddsByID[$0.primeSet.id]?.completionProbability ?? ($0.isReadyToCraft ? 1.0 : 0.0)
+                let o1 = oddsByID[$1.primeSet.id]?.completionProbability ?? ($1.isReadyToCraft ? 1.0 : 0.0)
+                if abs(o0 - o1) > 1e-6 { return o0 > o1 }
+                if $0.ownedRelicsForMissingCount != $1.ownedRelicsForMissingCount {
+                    return $0.ownedRelicsForMissingCount > $1.ownedRelicsForMissingCount
+                }
+                return $0.primeSet.id < $1.primeSet.id
+            }
+        case 3:
             list.sort {
                 if $0.ownedRelicsForMissingCount != $1.ownedRelicsForMissingCount {
                     return $0.ownedRelicsForMissingCount > $1.ownedRelicsForMissingCount
@@ -1492,7 +1814,15 @@ private struct MissingPrimesTab: View {
     }
 
     var body: some View {
-        let items = filtered
+        let oddsList = RelicPlanner.primeCompletionOdds(sets: store.sets,
+                                                        mastered: foundry.mastered,
+                                                        refinement: engine.plannerRefinement,
+                                                        relicsDropping: { store.relicsDropping($0) },
+                                                        ownedItem: { inventory.ownedCount(for: $0) },
+                                                        ownedRelic: { inventory.ownedCount(for: "\($0) Relic") })
+        let oddsByID = Dictionary(uniqueKeysWithValues: oddsList.map { ($0.primeSet.id, $0) })
+        let items = filteredRows(oddsByID: oddsByID)
+
         VStack(alignment: .leading, spacing: 6) {
             if inventory.counts.isEmpty {
                 HStack(spacing: 8) {
@@ -1518,38 +1848,50 @@ private struct MissingPrimesTab: View {
                 Picker("Type", selection: $category) {
                     ForEach(categories, id: \.self) { Text($0).tag($0) }
                 }
-                .frame(width: 150)
+                .frame(width: 135)
                 Picker("Show", selection: $statusFilter) {
                     Text("Missing (Unmastered)").tag(0)
                     Text("Ready to Craft").tag(1)
                     Text("1–2 Parts Away").tag(2)
                     Text("Farmable / Owned Relics").tag(3)
                     Text("Cheap (< 25p to finish)").tag(4)
-                    Text("Mastered").tag(5)
-                    Text("All Primes").tag(6)
+                    Text("★ Favourites").tag(5)
+                    Text("Mastered").tag(6)
+                    Text("All Primes").tag(7)
                 }
-                .frame(width: 215)
+                .frame(width: 195)
                 Picker("Sort", selection: $sortMode) {
                     Text("Closest to Done").tag(0)
-                    Text("Cheapest to Finish").tag(1)
-                    Text("Most Owned Relics").tag(2)
-                    Text("Name").tag(3)
+                    Text("With Platinum (Cheapest)").tag(1)
+                    Text("From Relics (Best Odds)").tag(2)
+                    Text("Most Owned Relics").tag(3)
+                    Text("Name").tag(4)
                 }
-                .frame(width: 185)
+                .frame(width: 200)
+                if sortMode == 2 {
+                    Picker("", selection: $engine.plannerRefinement) {
+                        ForEach(Refinement.allCases) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 105)
+                    .help("Refinement used to calculate solo completion odds from your owned relics")
+                }
             }
             .padding(.horizontal, 12)
 
             HSplitView {
                 List(items, selection: $selectedID) { row in
-                    PrimeChecklistListRow(row: row)
+                    PrimeChecklistListRow(row: row,
+                                          relicOdds: oddsByID[row.primeSet.id],
+                                          livePlatOverride: liveCostToFinish(row))
                 }
                 .frame(minWidth: 460)
 
                 Group {
                     if let sel = selectedID, let r = rows.first(where: { $0.id == sel }) {
-                        MissingPrimeDetailPane(row: r)
+                        MissingPrimeDetailPane(row: r, relicOdds: oddsByID[r.primeSet.id])
                     } else if let first = items.first {
-                        MissingPrimeDetailPane(row: first)
+                        MissingPrimeDetailPane(row: first, relicOdds: oddsByID[first.primeSet.id])
                     } else {
                         Text("No matching Prime items.")
                             .foregroundStyle(.secondary)
@@ -1565,8 +1907,12 @@ private struct MissingPrimesTab: View {
 private struct PrimeChecklistListRow: View {
     @ObservedObject private var foundry = FoundryStore.shared
     let row: PrimeProgressRow
+    var relicOdds: PrimeRelicOdds? = nil
+    var livePlatOverride: Double? = nil
 
     var body: some View {
+        let isFav = foundry.isFavorite(row.primeSet.id)
+        let finishCost = livePlatOverride ?? row.platToFinish
         HStack(alignment: .center, spacing: 8) {
             Button {
                 foundry.toggleMastered(row.primeSet.id)
@@ -1576,6 +1922,16 @@ private struct PrimeChecklistListRow: View {
                     .foregroundStyle(row.isMastered ? .yellow : .secondary)
             }
             .buttonStyle(.plain)
+
+            Button {
+                foundry.toggleFavorite(row.primeSet.id)
+            } label: {
+                Image(systemName: isFav ? "star.fill" : "star")
+                    .font(.caption)
+                    .foregroundStyle(isFav ? .yellow : .secondary.opacity(0.6))
+            }
+            .buttonStyle(.plain)
+            .help(isFav ? "Remove from favourites" : "Add to favourites")
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -1588,7 +1944,9 @@ private struct PrimeChecklistListRow: View {
                     } else {
                         Badge("IN DROPS", .green)
                     }
-                    if row.ownedRelicsForMissingCount > 0 && !row.isReadyToCraft {
+                    if let odds = relicOdds, !row.isMastered, !row.isReadyToCraft, odds.completionProbability > 0.005 {
+                        Badge("\(pct(odds.completionProbability)) FROM RELICS", .mint)
+                    } else if row.ownedRelicsForMissingCount > 0 && !row.isReadyToCraft {
                         Badge("\(row.ownedRelicsForMissingCount) RELICS OWNED", .green)
                     }
                 }
@@ -1618,8 +1976,8 @@ private struct PrimeChecklistListRow: View {
                 } else {
                     Text("\(row.ownedUnits)/\(row.requiredUnits) parts")
                         .font(.caption.bold()).monospacedDigit()
-                    if row.platToFinish > 0 {
-                        Text("~\(Int(row.platToFinish.rounded()))p to finish")
+                    if finishCost > 0 {
+                        Text("~\(Int(finishCost.rounded()))p to finish")
                             .font(.caption2.bold())
                             .monospacedDigit()
                             .foregroundStyle(.yellow)
@@ -1633,9 +1991,11 @@ private struct PrimeChecklistListRow: View {
 
 private struct MissingPrimeDetailPane: View {
     @EnvironmentObject var store: DataStore
+    @EnvironmentObject var engine: Engine
     @ObservedObject private var foundry = FoundryStore.shared
     @ObservedObject private var inventory = InventoryStore.shared
     let row: PrimeProgressRow
+    var relicOdds: PrimeRelicOdds? = nil
 
     @State private var partOrders: [String: [MarketOrder]] = [:]
     @State private var partSlugs: [String: String] = [:]
@@ -1720,6 +2080,15 @@ private struct MissingPrimeDetailPane: View {
                             .font(.caption2).foregroundStyle(.secondary)
                         Text(liveSetLow.map { "\($0) plat" } ?? fmtPlat(row.fullSetPlat))
                             .font(.headline)
+                    }
+                    if let odds = relicOdds, !row.isReadyToCraft, odds.totalRelevantOwnedRelics > 0 {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("From owned relics (\(engine.plannerRefinement.label))")
+                                .font(.caption2).foregroundStyle(.secondary)
+                            Text("\(pct(odds.completionProbability)) (\(odds.totalRelevantOwnedRelics) relics)")
+                                .font(.headline)
+                                .foregroundStyle(odds.completionProbability >= 0.5 ? .mint : .orange)
+                        }
                     }
                     Spacer()
                     if !row.isReadyToCraft, let setP = liveSetLow, liveMissing.plat > 0 {
@@ -1814,10 +2183,12 @@ private struct MissingPrimeDetailPane: View {
                         }
 
                         if !done {
-                            // 1. Owned Relics
+                            // 1. Owned Relics + Exact Solo Drop Odds (T-029)
                             if !p.ownedRelics.isEmpty {
+                                let partProb = relicOdds?.partOdds.first(where: { $0.partName == p.part.name })?.probability
+                                let probSuffix = partProb.map { " · \(pct($0)) chance (\(engine.plannerRefinement.label), solo)" } ?? ""
                                 let ownedDesc = p.ownedRelics.map { "\($0.relicID) (×\($0.ownedCount), \($0.rarity.label))" }.joined(separator: ", ")
-                                Text("🟢 Crack relics you ALREADY OWN: \(ownedDesc)")
+                                Text("🟢 Crack relics you ALREADY OWN: \(ownedDesc)\(probSuffix)")
                                     .font(.caption).foregroundStyle(.green)
                             }
 
@@ -1976,7 +2347,7 @@ private struct EasiestMasteryTab: View {
     @State private var query = ""
     @State private var sourceFilter = "All"
     @State private var category = "All"
-    @State private var hideMRLocked = true
+    @State private var foundryFilter = FoundryFilter(enoughMasteryOnly: true)
     @State private var selectedID: String?
 
     private let sourceOptions = [
@@ -1992,8 +2363,11 @@ private struct EasiestMasteryTab: View {
 
     private var recommendations: [MasteryRecommendation] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let playerMR = foundry.progress(using: store).rank
         return foundry.masteryRecommendations(store: store, inventory: inventory).filter { r in
-            if hideMRLocked && r.mrLocked { return false }
+            if !foundry.matchesFoundryFilter(r.equipment, filter: foundryFilter, playerMR: playerMR, inventory: inventory) {
+                return false
+            }
             if sourceFilter != "All" && r.kind.rawValue != sourceFilter { return false }
             if category != "All" && r.equipment.category != category { return false }
             if !q.isEmpty && !r.equipment.name.lowercased().contains(q) && !r.badgeText.lowercased().contains(q) {
@@ -2038,18 +2412,40 @@ private struct EasiestMasteryTab: View {
                         Text($0).tag($0)
                     }
                 }
-                .frame(width: 145)
-                Toggle("Hide MR-locked", isOn: $hideMRLocked)
+                .frame(width: 155)
             }
+            .padding(.horizontal, 12)
+
+            // T-028 Foundry Filters
+            HStack(spacing: 12) {
+                Toggle("Ready to build", isOn: $foundryFilter.readyToBuildOnly)
+                Toggle("Enough MR", isOn: $foundryFilter.enoughMasteryOnly)
+                Toggle("Used for crafting", isOn: $foundryFilter.usedForCraftingOnly)
+                Toggle("★ Favourites", isOn: $foundryFilter.favoritesOnly)
+                Toggle("Vaulted", isOn: $foundryFilter.vaultedOnly)
+                Spacer()
+            }
+            .toggleStyle(.checkbox)
+            .font(.caption)
             .padding(.horizontal, 12)
 
             HSplitView {
                 List(recs, selection: $selectedID) { r in
+                    let isFav = foundry.isFavorite(r.equipment.name)
                     HStack(spacing: 8) {
                         Button {
                             foundry.toggleMastered(r.equipment.name)
                         } label: {
                             Image(systemName: "circle").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            foundry.toggleFavorite(r.equipment.name)
+                        } label: {
+                            Image(systemName: isFav ? "star.fill" : "star")
+                                .font(.caption)
+                                .foregroundStyle(isFav ? .yellow : .secondary.opacity(0.6))
                         }
                         .buttonStyle(.plain)
 
@@ -2114,6 +2510,8 @@ private struct HowToGetDetailPane: View {
     var body: some View {
         let eq = rec.equipment
         let comps = foundry.componentStatus(for: eq, inventory: inventory)
+        let totals = foundry.craftingTotals(for: eq, inventory: inventory)
+        let isFav = foundry.isFavorite(eq.name)
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -2123,6 +2521,13 @@ private struct HowToGetDetailPane: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Button {
+                        foundry.toggleFavorite(eq.name)
+                    } label: {
+                        Image(systemName: isFav ? "star.fill" : "star")
+                            .foregroundStyle(isFav ? .yellow : .secondary)
+                    }
+                    .help(isFav ? "Remove from favourites" : "Add to favourites")
                     Button("Mark Mastered ✓") {
                         foundry.toggleMastered(eq.name)
                     }
@@ -2183,6 +2588,35 @@ private struct HowToGetDetailPane: View {
                             }
                         }
                     }
+
+                    // T-028 Crafting Tree Totals Footer
+                    GroupBox("Crafting Tree Totals") {
+                        HStack(spacing: 14) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("BPs / Parts needed").font(.caption2).foregroundStyle(.secondary)
+                                Text("\(totals.blueprintsNeeded)").font(.callout.bold())
+                                    .foregroundStyle(totals.blueprintsNeeded == 0 ? .green : .orange)
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Resources").font(.caption2).foregroundStyle(.secondary)
+                                Text("\(totals.resourcesNeeded)").font(.callout.bold())
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Total Credits").font(.caption2).foregroundStyle(.secondary)
+                                Text("\(totals.totalCredits.formatted()) Cr").font(.callout.bold()).foregroundStyle(.yellow)
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Build time (min – max)").font(.caption2).foregroundStyle(.secondary)
+                                let minStr = FoundryCraftingTotals.formatDuration(totals.minBuildTimeSeconds)
+                                let maxStr = FoundryCraftingTotals.formatDuration(totals.maxBuildTimeSeconds)
+                                Text(minStr == maxStr ? minStr : "\(minStr) – \(maxStr)")
+                                    .font(.callout.bold()).foregroundStyle(.cyan)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(4)
+                    }
+                    .padding(.top, 4)
                 }
 
                 HStack(spacing: 10) {
@@ -2206,22 +2640,26 @@ private struct HowToGetDetailPane: View {
 // MARK: - Sub-Tab 3: Whole Profile Checklist
 
 private struct WholeProfileChecklistTab: View {
+    @EnvironmentObject var store: DataStore
     @ObservedObject private var foundry = FoundryStore.shared
+    @ObservedObject private var inventory = InventoryStore.shared
     @State private var query = ""
     @State private var category = "All"
     @State private var filter = 0 // 0: All, 1: Unmastered, 2: Mastered
+    @State private var foundryFilter = FoundryFilter()
 
     private let categories = ["All", "Warframes", "Primary", "Secondary", "Melee", "Sentinels", "Sentinel Weapons", "Pets", "Archwing", "Arch-Gun", "Arch-Melee", "Amps", "K-Drives", "Kitguns", "Railjack"]
 
     private var items: [MasteryEquipment] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let playerMR = foundry.progress(using: store).rank
         return foundry.catalogue.filter { eq in
             if category != "All" && eq.category != category { return false }
             if !q.isEmpty && !eq.name.lowercased().contains(q) { return false }
             let m = foundry.isMastered(eq.name)
-            if filter == 1 { return !m }
-            if filter == 2 { return m }
-            return true
+            if filter == 1 && m { return false }
+            if filter == 2 && !m { return false }
+            return foundry.matchesFoundryFilter(eq, filter: foundryFilter, playerMR: playerMR, inventory: inventory)
         }
     }
 
@@ -2268,8 +2706,26 @@ private struct WholeProfileChecklistTab: View {
             }
             .padding(.horizontal, 12)
 
+            // T-028 Foundry Filters
+            HStack(spacing: 12) {
+                Toggle("Ready to build", isOn: $foundryFilter.readyToBuildOnly)
+                Toggle("Enough MR", isOn: $foundryFilter.enoughMasteryOnly)
+                Toggle("Used for crafting", isOn: $foundryFilter.usedForCraftingOnly)
+                Toggle("★ Favourites", isOn: $foundryFilter.favoritesOnly)
+                Toggle("Vaulted", isOn: $foundryFilter.vaultedOnly)
+                Spacer()
+                if foundryFilter != FoundryFilter() {
+                    Button("Reset") { foundryFilter = FoundryFilter() }
+                        .controlSize(.mini)
+                }
+            }
+            .toggleStyle(.checkbox)
+            .font(.caption)
+            .padding(.horizontal, 12)
+
             List(visible) { eq in
                 let isM = foundry.isMastered(eq.name)
+                let isFav = foundry.isFavorite(eq.name)
                 let pRank = foundry.partialRanks[eq.name]
                 HStack {
                     Button {
@@ -2280,8 +2736,18 @@ private struct WholeProfileChecklistTab: View {
                     }
                     .buttonStyle(.plain)
 
+                    Button {
+                        foundry.toggleFavorite(eq.name)
+                    } label: {
+                        Image(systemName: isFav ? "star.fill" : "star")
+                            .font(.caption)
+                            .foregroundStyle(isFav ? .yellow : .secondary.opacity(0.6))
+                    }
+                    .buttonStyle(.plain)
+
                     Text(eq.name).bold()
                     if eq.isPrime { Badge("PRIME", .yellow) }
+                    if eq.vaulted { Badge("VAULTED", .orange) }
                     if let pRank, !isM { Badge("RANK \(pRank)/\(eq.maxRank)", .cyan) }
                     if !eq.usedToCraft.isEmpty && !isM {
                         Badge("CRAFTS \(eq.usedToCraft.joined(separator: ", "))", .orange)

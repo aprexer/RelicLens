@@ -266,8 +266,13 @@ final class LiveScanner {
 
         let (grid, selected) = store.layout(hits: result.hits, mode: e.pickMode, protectVaulted: e.protectVaulted)
         if OverlayController.shared.mode == .rewards { return }
+        let rec = e.buildRelicRecommendations(for: result.hits, store: store)
         OverlayController.shared.showRelics(grid: grid, selected: selected, frame: cap.frame,
-                                            showDetail: e.showDetailCard, seconds: nil)
+                                            showDetail: e.showDetailCard,
+                                            recommendations: rec.items,
+                                            recommendationTitle: rec.title,
+                                            recommendationSubtitle: rec.subtitle,
+                                            seconds: nil)
         active = true
     }
 
@@ -406,6 +411,23 @@ final class Engine: ObservableObject {
             StatusHUDController.shared.updateVisibility()
         }
     }
+    @Published var showRelicRecommendations: Bool {
+        didSet { UserDefaults.standard.set(showRelicRecommendations, forKey: "showRelicRecommendations"); LiveScanner.shared.refresh() }
+    }
+    @Published var plannerSort: RelicPlannerSort {
+        didSet { UserDefaults.standard.set(plannerSort.rawValue, forKey: "plannerSort"); LiveScanner.shared.refresh() }
+    }
+    @Published var plannerRefinement: Refinement {
+        didSet { UserDefaults.standard.set(plannerRefinement.rawValue, forKey: "plannerRefinement"); LiveScanner.shared.refresh() }
+    }
+    @Published var plannerSquad: Int {
+        didSet {
+            let clamped = max(1, min(4, plannerSquad))
+            if clamped != plannerSquad { plannerSquad = clamped; return }
+            UserDefaults.standard.set(clamped, forKey: "plannerSquad")
+            LiveScanner.shared.refresh()
+        }
+    }
 
     @Published var watchStatus = "Starting…"
     @Published var logPathDisplay = "Not found yet"
@@ -445,6 +467,10 @@ final class Engine: ObservableObject {
             "protectVaulted": true,
             "showDetailCard": true,
             "showStatusHUD": true,
+            "showRelicRecommendations": true,
+            "plannerSort": RelicPlannerSort.platProfit.rawValue,
+            "plannerRefinement": Refinement.radiant.rawValue,
+            "plannerSquad": 4,
             "ducatPlatWarn": 25.0,
             "gameLanguage": GameLanguage.en.rawValue,
             "playerIGN": "",
@@ -463,6 +489,10 @@ final class Engine: ObservableObject {
         _protectVaulted = Published(initialValue: d.bool(forKey: "protectVaulted"))
         _showDetailCard = Published(initialValue: d.bool(forKey: "showDetailCard"))
         _showStatusHUD = Published(initialValue: d.bool(forKey: "showStatusHUD"))
+        _showRelicRecommendations = Published(initialValue: d.bool(forKey: "showRelicRecommendations"))
+        _plannerSort = Published(initialValue: RelicPlannerSort(rawValue: d.string(forKey: "plannerSort") ?? "") ?? .platProfit)
+        _plannerRefinement = Published(initialValue: Refinement(rawValue: d.string(forKey: "plannerRefinement") ?? "") ?? .radiant)
+        _plannerSquad = Published(initialValue: max(1, min(4, d.integer(forKey: "plannerSquad"))))
         _ducatPlatWarn = Published(initialValue: d.double(forKey: "ducatPlatWarn"))
         _gameLanguage = Published(initialValue: GameLanguage(rawValue: d.string(forKey: "gameLanguage") ?? "") ?? .en)
         _playerIGN = Published(initialValue: d.string(forKey: "playerIGN") ?? "")
@@ -472,6 +502,29 @@ final class Engine: ObservableObject {
         _detectTrades = Published(initialValue: d.bool(forKey: "detectTrades"))
         _keepTradeProofs = Published(initialValue: d.bool(forKey: "keepTradeProofs"))
         _tradeProofRetentionDays = Published(initialValue: max(1, d.integer(forKey: "tradeProofRetentionDays")))
+    }
+
+    /// Builds the ranked owned-relic recommendation list (T-024) for the current relic screen
+    /// using the Relic Planner's active sort, refinement, and squad settings.
+    func buildRelicRecommendations(for hits: [RelicHit], store: DataStore)
+        -> (items: [RelicRecommendationItem], title: String, subtitle: String) {
+        guard showRelicRecommendations else { return ([], "", "") }
+        let leftHits = hits.filter { $0.rect.midX < 0.62 }
+        let era = RelicPlanner.detectEra(from: leftHits.isEmpty ? hits : leftHits)
+        let visibleIDs = Set((leftHits.isEmpty ? hits : leftHits).map(\.relicID))
+        let ctx = liveRelicPlannerContext(store)
+        let items = RelicPlanner.recommendations(relics: store.relics,
+                                                 era: era,
+                                                 visibleIDs: visibleIDs,
+                                                 sort: plannerSort,
+                                                 ref: plannerRefinement,
+                                                 squad: plannerSquad,
+                                                 limit: 7,
+                                                 ctx: ctx)
+        guard !items.isEmpty else { return ([], "", "") }
+        let title = era.map { "TOP OWNED \($0.uppercased()) RELICS" } ?? "TOP OWNED RELICS"
+        let subtitle = "\(plannerSort.rawValue) · \(plannerRefinement.label) · Squad \(plannerSquad)"
+        return (items, title, subtitle)
     }
 
     func toggleStatusHUD() {
@@ -793,8 +846,13 @@ final class Engine: ObservableObject {
                         if let pick = spots.first(where: { $0.isPick }) {
                             self.lastScanSummary = "Last: \(pick.name) recommended (\(self.pickMode.short))"
                         }
+                        let rec = buildRelicRecommendations(for: hits, store: store)
                         OverlayController.shared.showRelics(grid: spots, selected: selected, frame: cap.frame,
-                                                            showDetail: self.showDetailCard, seconds: overlaySeconds)
+                                                            showDetail: self.showDetailCard,
+                                                            recommendations: rec.items,
+                                                            recommendationTitle: rec.title,
+                                                            recommendationSubtitle: rec.subtitle,
+                                                            seconds: overlaySeconds)
                         return
                     }
 

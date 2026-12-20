@@ -6,8 +6,16 @@ Every change that players or contributors would notice goes here, newest first. 
 
 ## [Unreleased]
 
+## [1.9] - 2026-12-20
+
 ### Added
-- **Relic Planner in the Relics tab:** pick your squad size (1–4) and refinement, then sort relics by plat value, ducat value, missing items (best for Mastery), best to upgrade (per 100 Void Traces), amount owned or name. Filter to relics you own, 10+ copies, unvaulted, or relics with Prime parts you still need. Each drop shows its chance of at least one copy across your squad. The values match AlecaFrame's Relic Planner, and RelicLens says which prices it uses.
+- **Relic Planner in the Relics tab (`T-023`) & in-game Relic Recommendation list (`T-024`):** pick your squad size (1–4) and refinement, then sort relics by plat value, ducat value, missing items (best for Mastery), best to upgrade (per 100 Void Traces), amount owned or name. Filter to relics you own, 10+ copies, unvaulted, or relics with Prime parts you still need. On the in-game relic selection screen, a compact click-through card also ranks your top owned relics in the current fissure's era (toggleable in **Overlay** settings).
+- **Enhanced Fissure Reward cards (`T-025`):** reward cards now include the full set's plat price (`Set Xp`), per-part `OWN 1/1` / `0/2` progress, a `MASTERED` badge (from your Profile Mastery state), `VAULTED`, and `NEED` tags in a compact height.
+- **warframe.market order audit & confirmed bulk actions (`T-026`):** flags sell listings whose quantity exceeds your scanned inventory with a red `!` (and a confirmed one-click fix), shows live lowest sell prices next to each listing, displays a **Total listed value** footer, and adds confirmation-gated **Hide All**, **Show All**, **Delete Hidden**, and **Delete All** actions.
+- **Inventory filters, live WTS/WTB & filtered totals (`T-027`):** filter owned items by minimum plat (`≥5p / ≥10p / ≥15p`), `>1 owned`, `Vaulted`, `Set complete`, `Listed`, and `Mastered`; lazily shows cached live `WTS`/`WTB` prices for visible rows plus a filtered plat & ducat total footer.
+- **Foundry filters, favourites & crafting tree totals (`T-028`):** star favourites, filter by `Ready to build`, `Enough MR`, `Used for crafting`, `★ Favourites`, and `Vaulted`, and see blueprints needed, resources, total credits, and min (parallel) – max (sequential) build times.
+- **Mastery Helper "From Relics" exact completion odds & "With Platinum" cheapest-first (`T-029`):** Missing Primes now computes the exact solo probability of completing every missing part from your owned relics (including dual-part `×2` requirements) using the Relic Planner's refinement, alongside live-quoted cheapest-first platinum sorting.
+- **Export trades & currency history (`T-030`):** save Trades + Currency History as JSON, Trades as CSV, or Currency History as CSV locally via a standard macOS Save panel in **Trades & Stats**.
 - **Persistent top status HUD bar over Warframe (`Control-Option-H`):** a compact, click-through bar at the top center of the game shows live status (ready/watching, scanning, active overlay mode, Live Sync progress, pending trade confirmations) plus a keybind cheat-sheet (`⌃⌥R`, `⌃⌥O`, `⌃⌥H`). Automatically clears the MacBook camera notch and menu bar, and can be hidden or shown anytime with **Control-Option-H**, the ◆ menu, or **Overlay** settings.
 - **AlecaFrame-style Missing Primes live buyer view:** selecting any unmastered Prime automatically loads live `warframe.market` online/in-game sellers for every missing part and the full set, compares live missing-parts cost vs. full-set cost (highlighting which saves more plat), gives one-click **Copy `/w`** whisper buttons, direct `warframe.market` links, and **`+1 Bought`** buttons to tick parts into your inventory after trading.
 - **Persistent Star Chart & Intrinsics Mastery sync:** enter your in-game Mastery Rank and "Next Rank in XP" once under **Sync Real MR** so RelicLens saves your Star Chart, Steel Path, Railjack and Duviri Intrinsics XP offset — future gear you master automatically advances your real MR bar.
@@ -116,7 +124,8 @@ Every change that players or contributors would notice goes here, newest first. 
 - Relic browser with plat per crack for each refinement and radshare value.
 - Price check for any prime part or set, with a link to live orders on warframe.market.
 
-[Unreleased]: https://github.com/aprexer/RelicLens/compare/v1.8...HEAD
+[Unreleased]: https://github.com/aprexer/RelicLens/compare/v1.9...HEAD
+[1.9]: https://github.com/aprexer/RelicLens/compare/v1.8...v1.9
 [1.8]: https://github.com/aprexer/RelicLens/compare/v1.7...v1.8
 [1.7]: https://github.com/aprexer/RelicLens/compare/v1.6...v1.7
 [1.6]: https://github.com/aprexer/RelicLens/compare/v1.5...v1.6

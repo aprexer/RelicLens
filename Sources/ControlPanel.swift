@@ -235,6 +235,7 @@ struct OverlaySettingsView: View {
                             value: $engine.ducatPlatWarn, in: 10...100, step: 5)
                 }
                 Toggle("Show odds, prices and where-to-farm card for the relic I click on", isOn: $engine.showDetailCard)
+                Toggle("Show ranked owned-relic recommendations list on relic screen", isOn: $engine.showRelicRecommendations)
                 HStack {
                     Text("Check the screen every")
                     Slider(value: $engine.liveInterval, in: 1...5, step: 0.5)

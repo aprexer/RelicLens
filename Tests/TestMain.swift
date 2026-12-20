@@ -63,6 +63,7 @@ struct RelicLensTestMain {
         await runPhaseTests(t)
         await runReviewFixTests(t)
         await runRelicPlannerTests(t)
+        await runParityTests(t)
         if online {
             await runOnlineTests(t)
         }
@@ -1095,6 +1096,224 @@ func runRelicPlannerTests(_ t: TestSuite) async {
         t.checkEqual(order, ["Neo K7", "Lith A1"], "Sorts by plat value, highest first")
         t.checkEqual(RelicPlanner.sorted([neoK7, cheap], sort: .name, ref: .intact, squad: 4, ctx: ctx()).map(\.id),
                      ["Lith A1", "Neo K7"], "Name sort is alphabetical")
+    }
+}
+
+@MainActor
+func runParityTests(_ t: TestSuite) async {
+    await t.group("AlecaFrame Parity (T-024 to T-030)") {
+        // T-024: Era detection & ranked owned-relic recommendations
+        let rAxi1 = Relic(id: "Axi A1", vaulted: false, drops: [
+            Drop(rarity: .rare, name: "Wisp Prime Blueprint"),
+            Drop(rarity: .common, name: "Forma Blueprint")
+        ])
+        let rAxi2 = Relic(id: "Axi B2", vaulted: true, drops: [
+            Drop(rarity: .rare, name: "Ash Prime Systems Blueprint"),
+            Drop(rarity: .common, name: "Forma Blueprint")
+        ])
+        let rLith = Relic(id: "Lith L1", vaulted: false, drops: [
+            Drop(rarity: .rare, name: "Ash Prime Systems Blueprint")
+        ])
+        let hitsAxi = [
+            RelicHit(relicID: "Axi A1", refinement: .intact, count: 3, rect: CGRect(x: 0.1, y: 0.2, width: 0.1, height: 0.1)),
+            RelicHit(relicID: "Axi C3", refinement: .intact, count: 1, rect: CGRect(x: 0.25, y: 0.2, width: 0.1, height: 0.1)),
+            RelicHit(relicID: "Axi D4", refinement: .intact, count: 1, rect: CGRect(x: 0.4, y: 0.2, width: 0.1, height: 0.1))
+        ]
+        t.checkEqual(RelicPlanner.detectEra(from: hitsAxi), "Axi", "T-024 detects dominant Axi era")
+        let mixedHits = [
+            RelicHit(relicID: "Axi A1", refinement: .intact, count: 1, rect: .zero),
+            RelicHit(relicID: "Lith L1", refinement: .intact, count: 1, rect: .zero)
+        ]
+        t.checkEqual(RelicPlanner.detectEra(from: mixedHits), nil, "T-024 returns nil for mixed eras")
+
+        let recCtx = RelicPlannerContext(
+            plat: { $0.contains("Ash") ? 45.0 : ($0.contains("Wisp") ? 20.0 : 0.0) },
+            ducats: { $0.contains("Forma") ? 0.0 : 100.0 },
+            ownedItem: { _ in 0 },
+            ownedRelic: { ["Axi A1": 4, "Axi B2": 2, "Lith L1": 9][$0] ?? 0 },
+            setForPart: { _ in nil },
+            isMastered: { _ in false }
+        )
+        let recs = RelicPlanner.recommendations(relics: [rAxi1, rAxi2, rLith],
+                                                era: "Axi",
+                                                visibleIDs: ["Axi A1"],
+                                                sort: .platProfit,
+                                                ref: .radiant,
+                                                squad: 4,
+                                                limit: 5,
+                                                ctx: recCtx)
+        t.checkEqual(recs.map(\.relic.id), ["Axi B2", "Axi A1"], "T-024 filters to Axi era and ranks highest plat first")
+        t.checkEqual(recs[0].isVisibleOnScreen, false, "T-024 marks scrolled-off top relic as not visible")
+        t.checkEqual(recs[1].isVisibleOnScreen, true, "T-024 marks on-screen relic as visible")
+
+        // T-025 & T-027: RewardCardMeta + InventoryFilter & filtered totals
+        let pDir = FileManager.default.temporaryDirectory.appendingPathComponent("reliclens-parity-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: pDir) }
+        let pStore = DataStore()
+        let samplePrices = """
+        [
+          {"name":"Ash Prime Set","custom_avg":"80","today_vol":"12"},
+          {"name":"Ash Prime Systems Blueprint","custom_avg":"40","today_vol":"5"},
+          {"name":"Fang Prime Set","custom_avg":"20","today_vol":"20"},
+          {"name":"Fang Prime Blade","custom_avg":"6","today_vol":"10"},
+          {"name":"Fang Prime Handle","custom_avg":"6","today_vol":"10"},
+          {"name":"Forma Blueprint","custom_avg":"0","today_vol":"0"}
+        ]
+        """.data(using: .utf8)!
+        let sampleFiltered = """
+        {
+          "relics": {},
+          "eqmt": {
+            "Ash Prime": {
+              "type": "Warframes", "vaulted": true,
+              "parts": {
+                "Ash Prime Systems": {"count": 1, "ducats": 65, "vaulted": true}
+              }
+            },
+            "Fang Prime": {
+              "type": "Melee", "vaulted": false,
+              "parts": {
+                "Fang Prime Blade": {"count": 2, "ducats": 15, "vaulted": false},
+                "Fang Prime Handle": {"count": 2, "ducats": 25, "vaulted": false}
+              }
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        pStore.loadForTesting(prices: samplePrices, filtered: sampleFiltered)
+        let pInv = InventoryStore(directory: pDir)
+        pInv.setCount(1, for: "Ash Prime Systems Blueprint")
+        pInv.setCount(2, for: "Fang Prime Blade")
+        pInv.setCount(2, for: "Fang Prime Handle")
+
+        let ashMeta = pInv.rewardCardMeta(for: "Ash Prime Systems Blueprint", using: pStore, isMastered: { $0 == "Ash Prime" })
+        t.checkEqual(ashMeta.fullSetPlat, 80.0, "T-025 includes full set plat price")
+        t.checkEqual(ashMeta.ownedNeededText, "1/1", "T-025 formats owned/needed per part")
+        t.checkEqual(ashMeta.isMastered, true, "T-025 marks mastered set")
+        t.checkEqual(ashMeta.isVaulted, true, "T-025 marks vaulted item")
+
+        let fangMeta = pInv.rewardCardMeta(for: "Fang Prime Blade", using: pStore, isMastered: { _ in false })
+        t.checkEqual(fangMeta.ownedNeededText, "2/2", "T-025 respects dual-part requiredCount = 2")
+
+        var invFilter = InventoryFilter()
+        invFilter.minPlat = 10
+        let highRows = pInv.filteredRows(filter: invFilter, using: pStore, isMastered: { $0 == "Ash Prime" }, activeListingNames: ["Fang Prime Blade"])
+        t.checkEqual(highRows.map(\.name), ["Ash Prime Systems Blueprint"], "T-027 minPlat filter keeps >= 10p items")
+
+        invFilter = InventoryFilter()
+        invFilter.moreThanOne = true
+        invFilter.setCompleteOnly = true
+        let multiComplete = pInv.filteredRows(filter: invFilter, using: pStore, isMastered: { $0 == "Ash Prime" }, activeListingNames: ["Fang Prime Blade"])
+        t.checkEqual(multiComplete.count, 2, "T-027 >1 owned + set complete returns Fang Prime parts")
+
+        invFilter = InventoryFilter()
+        invFilter.listingPlacedOnly = true
+        let listedRows = pInv.filteredRows(filter: invFilter, using: pStore, isMastered: { _ in false }, activeListingNames: ["Fang Prime Blade"])
+        t.checkEqual(listedRows.map(\.name), ["Fang Prime Blade"], "T-027 listingPlaced filter matches active WFM listing")
+        let fTotals = InventoryStore.filteredTotals(listedRows)
+        t.checkEqual(fTotals.units, 2, "T-027 filteredTotals counts units")
+        t.checkApprox(fTotals.plat, 12.0, tol: 0.01, "T-027 filteredTotals sums plat")
+        t.checkEqual(fTotals.ducats, 30, "T-027 filteredTotals sums ducats")
+
+        // T-026: warframe.market order audit (over-listed "!", visible sell/buy totals, hidden count)
+        let o1 = MyMarketOrder(id: "o1", itemId: "i1", itemName: "Ash Prime Systems Blueprint", itemSlug: "ash_prime_systems_blueprint",
+                               type: "sell", platinum: 40, quantity: 3, perTrade: 1, visible: true, rank: nil, subtype: nil, updatedAt: "")
+        let o2 = MyMarketOrder(id: "o2", itemId: "i2", itemName: "Fang Prime Blade", itemSlug: "fang_prime_blade",
+                               type: "sell", platinum: 6, quantity: 2, perTrade: 1, visible: true, rank: nil, subtype: nil, updatedAt: "")
+        let o3 = MyMarketOrder(id: "o3", itemId: "i3", itemName: "Fang Prime Handle", itemSlug: "fang_prime_handle",
+                               type: "sell", platinum: 8, quantity: 1, perTrade: 1, visible: false, rank: nil, subtype: nil, updatedAt: "")
+        let o4 = MyMarketOrder(id: "o4", itemId: "i4", itemName: "Wisp Prime Set", itemSlug: "wisp_prime_set",
+                               type: "buy", platinum: 50, quantity: 2, perTrade: 1, visible: true, rank: nil, subtype: nil, updatedAt: "")
+        let audit = MarketStore.auditOrders([o1, o2, o3, o4], inventoryHasData: true, ownedCount: { pInv.ownedCount(for: $0) })
+        t.checkEqual(audit.totalSellListedPlat, 132, "T-026 sums visible sell orders (40*3 + 6*2 = 132p)")
+        t.checkEqual(audit.totalBuyListedPlat, 100, "T-026 sums visible buy orders (50*2 = 100p)")
+        t.checkEqual(audit.hiddenCount, 1, "T-026 counts hidden orders")
+        t.checkEqual(audit.overListedOrderIDs, ["o1"], "T-026 flags sell order with qty 3 > owned 1, ignores buy orders and valid sell orders")
+
+        // T-028: Foundry filters, favourites persistence & crafting tree totals (min parallel vs max sequential build time)
+        let fStore = FoundryStore(directory: pDir)
+        let wf = MasteryEquipment(name: "Test Prime",
+                                  category: "Warframes",
+                                  masteryReq: 8,
+                                  buildPrice: 25_000,
+                                  bpCost: 0,
+                                  buildTimeSeconds: 72 * 3600,
+                                  isPrime: true,
+                                  vaulted: true,
+                                  components: [
+                                      CraftingComponent(name: "Test Prime Blueprint", count: 1),
+                                      CraftingComponent(name: "Test Prime Chassis Blueprint", count: 1, buildTimeSeconds: 12 * 3600, buildPrice: 15_000),
+                                      CraftingComponent(name: "Test Prime Neuroptics Blueprint", count: 1, buildTimeSeconds: 12 * 3600, buildPrice: 15_000),
+                                      CraftingComponent(name: "Test Prime Systems Blueprint", count: 1, buildTimeSeconds: 12 * 3600, buildPrice: 15_000),
+                                      CraftingComponent(name: "Orokin Cell", count: 3)
+                                  ],
+                                  usedToCraft: ["Super Test Prime"])
+        fStore.toggleFavorite("Test Prime")
+        t.check(fStore.isFavorite("Test Prime"), "T-028 toggles favourite on")
+        let fStoreReloaded = FoundryStore(directory: pDir)
+        t.check(fStoreReloaded.isFavorite("Test Prime"), "T-028 persists favourites to disk")
+        var fFilter = FoundryFilter(readyToBuildOnly: false, enoughMasteryOnly: true, usedForCraftingOnly: true, favoritesOnly: true, vaultedOnly: true)
+        t.check(fStoreReloaded.matchesFoundryFilter(wf, filter: fFilter, playerMR: 10, inventory: pInv), "T-028 matches all Foundry filters at MR 10")
+        t.check(!fStoreReloaded.matchesFoundryFilter(wf, filter: fFilter, playerMR: 5, inventory: pInv), "T-028 rejects MR-locked item at MR 5")
+        fFilter.readyToBuildOnly = true
+        t.check(!fStoreReloaded.matchesFoundryFilter(wf, filter: fFilter, playerMR: 10, inventory: pInv), "T-028 rejects unowned item when readyToBuildOnly is on")
+
+        let cTotals = fStoreReloaded.craftingTotals(for: wf, inventory: pInv)
+        t.checkEqual(cTotals.blueprintsNeeded, 4, "T-028 counts 4 missing blueprints/parts")
+        t.checkEqual(cTotals.resourcesNeeded, 1, "T-028 counts 1 resource type (Orokin Cell)")
+        t.checkEqual(cTotals.totalCredits, 70_000, "T-028 sums main + component build credits (25k + 3*15k)")
+        t.checkEqual(cTotals.minBuildTimeSeconds, 84 * 3600, "T-028 min build time runs 12h components in parallel + 72h frame = 84h")
+        t.checkEqual(cTotals.maxBuildTimeSeconds, 108 * 3600, "T-028 max build time runs 3*12h sequentially + 72h frame = 108h")
+        t.checkEqual(FoundryCraftingTotals.formatDuration(84 * 3600), "3d 12h", "T-028 formats 84h as 3d 12h")
+
+        // T-029: Exact per-part solo completion odds from owned relics (k = 1 and dual-part k = 2)
+        // k = 1 with 3 copies of Radiant Rare (0.10): 1 - 0.9^3 = 0.271
+        t.checkApprox(RelicPlanner.partCompletionProbability(missingCount: 1, relicDrops: [(0.10, 3)]), 0.271, tol: 1e-6,
+                      "T-029 exact k=1 probability (1 - 0.9^3 = 0.271)")
+        // k = 2 with 2 copies of Radiant Rare (0.10): 0.10^2 = 0.01
+        t.checkApprox(RelicPlanner.partCompletionProbability(missingCount: 2, relicDrops: [(0.10, 2)]), 0.01, tol: 1e-6,
+                      "T-029 exact k=2 probability with 2 copies (0.1^2 = 0.01)")
+        // k = 2 with 1 copy: impossible -> 0.0
+        t.checkApprox(RelicPlanner.partCompletionProbability(missingCount: 2, relicDrops: [(0.50, 1)]), 0.0, tol: 1e-9,
+                      "T-029 returns 0 when fewer relics than missing copies")
+        // Multi-part Prime odds ranking: Ash (already owns Systems -> 100%) vs Fang (missing 2 Blades, owns 4 Radiant Uncommon relics)
+        let fangRelic = Relic(id: "Lith F1", vaulted: false, drops: [
+            Drop(rarity: .common, name: "Forma Blueprint"),
+            Drop(rarity: .common, name: "Forma Blueprint"),
+            Drop(rarity: .common, name: "Forma Blueprint"),
+            Drop(rarity: .uncommon, name: "Fang Prime Blade"),
+            Drop(rarity: .uncommon, name: "Forma Blueprint"),
+            Drop(rarity: .rare, name: "Forma Blueprint")
+        ])
+        let primeOdds = RelicPlanner.primeCompletionOdds(
+            sets: pStore.sets,
+            mastered: [],
+            refinement: .radiant,
+            relicsDropping: { $0 == "Fang Prime Blade" ? [(fangRelic, .uncommon)] : [] },
+            ownedItem: { $0 == "Fang Prime Blade" ? 0 : pInv.ownedCount(for: $0) },
+            ownedRelic: { $0 == "Lith F1" ? 4 : 0 }
+        )
+        t.checkEqual(primeOdds.first?.primeSet.id, "Ash Prime", "T-029 ranks 100% ready Ash Prime first")
+        let fangOdds = primeOdds.first { $0.primeSet.id == "Fang Prime" }
+        // 4 trials with p = 0.20 (normalized 0.20 / 1.0001 ≈ 0.19998): P(X >= 2) = 1 - 0.8^4 - 4*0.2*0.8^3 = 0.1808
+        t.checkApprox(fangOdds?.completionProbability ?? -1, 0.1808, tol: 0.002,
+                      "T-029 exact dual-part P(X >= 2) for 4 Radiant Uncommon relics ≈ 18.08%")
+
+        // T-030: Export trades & currency history as CSV and JSON
+        let trStore = TradeStore(directory: pDir)
+        trStore.recordTrade(partner: "TennoBuyer", itemsGiven: ["Ash Prime Set"], platGiven: 0,
+                            itemsReceived: [], platReceived: 80, note: "Test sale")
+        trStore.recordCurrency(CurrencyReading(credits: 500_000, platinum: 1_200))
+        let curCSV = trStore.exportCurrencyCSV()
+        t.check(curCSV.contains("Timestamp,Credits,Platinum") && curCSV.contains(",500000,1200"),
+                "T-030 exports currency history CSV")
+        let jsonData = trStore.exportCombinedJSON()
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        let exported = try dec.decode(TradeHistoryExportPayload.self, from: jsonData)
+        t.checkEqual(exported.trades.count, 1, "T-030 combined JSON includes trades")
+        t.checkEqual(exported.currencyHistory.count, 1, "T-030 combined JSON includes currency history")
+        t.checkEqual(exported.currencyHistory.first?.platinum, 1_200, "T-030 JSON round-trips platinum accurately")
     }
 }
 
