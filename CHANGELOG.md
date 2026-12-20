@@ -6,6 +6,20 @@ Every change that players or contributors would notice goes here, newest first. 
 
 ## [Unreleased]
 
+## [1.7] - 2026-12-19
+
+### Changed
+- Detected trades are no longer logged the moment the trade confirmation screen appears, because the trade can still be cancelled there. They wait under **Did these trades go through?** in Trades & Stats, and confirm themselves when your platinum changes by the trade's amount. Trades without plat need one click.
+- Live Sync turns itself off after 5 minutes with nothing new to read, so it can't keep reading the screen if you forget it.
+- Clearing your scanned inventory now asks first.
+
+### Fixed
+- Confirming a sale could change a warframe.market listing twice if the first request timed out. RelicLens now only falls back to editing the listing when warframe.market says closing orders isn't available.
+- Several warframe.market requests made at the same moment could go out together and break the rate limit.
+- warframe.market sign-in now rejects a sign-in link that didn't start in RelicLens, and shows sign-in errors in the Market tab.
+- warframe.market sign-ins made through OAuth now renew themselves instead of failing when the access token expires.
+- The Riven Sniper's list of auctions it has already told you about no longer grows forever.
+
 ## [1.6] - 2026-12-19
 
 ### Added
@@ -78,7 +92,8 @@ Every change that players or contributors would notice goes here, newest first. 
 - Relic browser with plat per crack for each refinement and radshare value.
 - Price check for any prime part or set, with a link to live orders on warframe.market.
 
-[Unreleased]: https://github.com/Aprexer/RelicLens/compare/v1.6...HEAD
+[Unreleased]: https://github.com/Aprexer/RelicLens/compare/v1.7...HEAD
+[1.7]: https://github.com/Aprexer/RelicLens/compare/v1.6...v1.7
 [1.6]: https://github.com/Aprexer/RelicLens/compare/v1.5...v1.6
 [1.5]: https://github.com/Aprexer/RelicLens/compare/v1.4...v1.5
 [1.4]: https://github.com/Aprexer/RelicLens/compare/v1.3...v1.4

@@ -32,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 PanelState.shared.tab = .market
                 ControlPanel.shared.show()
-                try? await MarketStore.shared.completeOAuth(code: code, state: state)
+                await MarketStore.shared.finishOAuthCallback(code: code, state: state)
             }
         }
     }

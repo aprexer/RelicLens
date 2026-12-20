@@ -456,6 +456,11 @@ final class RivenStore: ObservableObject {
             guard let val = try? await searchAuctions(weaponSlug: w.weaponSlug,
                                                       positiveSlugs: posSet,
                                                       hasNegative: w.requireNegative) else { continue }
+            // Keep the seen list to auctions still listed, so it can't grow forever.
+            if watches[i].seenAuctionIDs.count > 300 {
+                watches[i].seenAuctionIDs.formIntersection(val.closestAuctions.map(\.id))
+                changed = true
+            }
             for a in val.closestAuctions {
                 guard let buyout = a.buyoutPrice, buyout <= w.maxBuyoutPlat else { continue }
                 guard a.sellerStatus == "ingame" || a.sellerStatus == "online" else { continue }

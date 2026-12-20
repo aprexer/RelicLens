@@ -36,6 +36,38 @@ struct PendingListingConfirmation: Codable, Identifiable, Equatable, Sendable {
     let createdAt: Date
 }
 
+/// A trade seen on the trade confirmation screen. The trade can still be cancelled at that
+/// point, so it only becomes a `TradeRecord` once it's confirmed: automatically when the
+/// platinum counter moves by the trade's net plat, or by the user in the Trades tab.
+struct DetectedTradeCandidate: Codable, Identifiable, Equatable, Sendable {
+    var id = UUID()
+    let detectedAt: Date
+    var partner: String
+    var itemsGiven: [String]
+    var platGiven: Int
+    var itemsReceived: [String]
+    var platReceived: Int
+    /// Platinum shown on screen shortly before the trade, if a recent reading existed.
+    var platBefore: Int?
+    var proofFilename: String?
+
+    var netPlat: Int { platReceived - platGiven }
+}
+
+enum TradeCompletion {
+    /// How long after detection a platinum change can still confirm a trade automatically.
+    static let autoConfirmWindow: TimeInterval = 15 * 60
+    /// How old the last platinum reading may be to count as the "before" value.
+    static let platBeforeMaxAge: TimeInterval = 10 * 60
+
+    /// True when the platinum counter moved by exactly the trade's net plat. Trades with no
+    /// plat involved (item swaps) can't be confirmed this way and need the user.
+    static func platinumConfirms(before: Int?, after: Int, netPlat: Int) -> Bool {
+        guard let before, netPlat != 0 else { return false }
+        return after - before == netPlat
+    }
+}
+
 struct CurrencySnapshot: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     let timestamp: Date
@@ -78,9 +110,15 @@ final class TradeStore: ObservableObject {
     @Published private(set) var trades: [TradeRecord] = []
     @Published private(set) var pendingConfirmations: [PendingListingConfirmation] = []
     @Published private(set) var currencyHistory: [CurrencySnapshot] = []
+    /// Trades seen on the confirmation screen that haven't been confirmed as completed yet.
+    @Published private(set) var unconfirmedTrades: [DetectedTradeCandidate] = []
+
+    /// The user's current warframe.market orders, for matching auto-confirmed sales.
+    var ordersProvider: @MainActor () -> [MyMarketOrder] = { MarketStore.shared.myOrders }
 
     private let tradesURL: URL
     private let pendingURL: URL
+    private let detectedURL: URL
     private let currencyURL: URL
     let proofsDir: URL
 
@@ -90,6 +128,7 @@ final class TradeStore: ObservableObject {
         try? FileManager.default.createDirectory(at: proofs, withIntermediateDirectories: true)
         self.tradesURL = dir.appendingPathComponent("trades.json")
         self.pendingURL = dir.appendingPathComponent("pending_listing_updates.json")
+        self.detectedURL = dir.appendingPathComponent("unconfirmed_trades.json")
         self.currencyURL = dir.appendingPathComponent("currency_history.json")
         self.proofsDir = proofs
         load()
@@ -102,15 +141,17 @@ final class TradeStore: ObservableObject {
                      itemsReceived: [String], platReceived: Int, note: String = "",
                      proofImage: CGImage? = nil, keepProof: Bool = false,
                      activeOrders: [MyMarketOrder] = [],
-                     adjustInventory: InventoryStore? = nil) -> TradeRecord {
+                     adjustInventory: InventoryStore? = nil,
+                     existingProofFilename: String? = nil,
+                     timestamp: Date = Date()) -> TradeRecord {
         let tradeID = UUID()
-        var proofFile: String?
-        if keepProof, let proofImage {
+        var proofFile: String? = existingProofFilename
+        if proofFile == nil, keepProof, let proofImage {
             proofFile = saveProofImage(proofImage, tradeID: tradeID)
         }
         let cleanPartner = partner.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = TradeRecord(id: tradeID,
-                                 timestamp: Date(),
+                                 timestamp: timestamp,
                                  partner: cleanPartner.isEmpty ? "Unknown" : cleanPartner,
                                  itemsGiven: itemsGiven,
                                  platGiven: max(0, platGiven),
@@ -154,6 +195,74 @@ final class TradeStore: ObservableObject {
         return record
     }
 
+    // MARK: Detected Trades (held until the trade is known to have completed)
+
+    /// Holds a trade seen on the confirmation screen. Repeated sightings of the same trade
+    /// within two minutes update the existing entry instead of adding another.
+    @discardableResult
+    func stageDetectedTrade(partner: String, itemsGiven: [String], platGiven: Int,
+                            itemsReceived: [String], platReceived: Int,
+                            proofImage: CGImage? = nil, keepProof: Bool = false,
+                            now: Date = Date()) -> DetectedTradeCandidate {
+        var platBefore: Int?
+        if let last = currencyHistory.last, now.timeIntervalSince(last.timestamp) <= TradeCompletion.platBeforeMaxAge {
+            platBefore = last.platinum
+        }
+        let cleanPartner = partner.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let i = unconfirmedTrades.firstIndex(where: {
+            $0.partner == (cleanPartner.isEmpty ? "Unknown" : cleanPartner)
+                && $0.itemsGiven == itemsGiven && $0.itemsReceived == itemsReceived
+                && $0.platGiven == max(0, platGiven) && $0.platReceived == max(0, platReceived)
+                && now.timeIntervalSince($0.detectedAt) < 120
+        }) {
+            return unconfirmedTrades[i]
+        }
+        let id = UUID()
+        var proof: String?
+        if keepProof, let proofImage { proof = saveProofImage(proofImage, tradeID: id) }
+        let c = DetectedTradeCandidate(id: id, detectedAt: now,
+                                       partner: cleanPartner.isEmpty ? "Unknown" : cleanPartner,
+                                       itemsGiven: itemsGiven, platGiven: max(0, platGiven),
+                                       itemsReceived: itemsReceived, platReceived: max(0, platReceived),
+                                       platBefore: platBefore, proofFilename: proof)
+        unconfirmedTrades.insert(c, at: 0)
+        saveDetected()
+        return c
+    }
+
+    /// Records a detected trade as completed (the user confirmed it, or the plat counter did).
+    @discardableResult
+    func confirmDetectedTrade(id: UUID, note: String = "Confirmed after the trade confirmation screen") -> TradeRecord? {
+        guard let c = unconfirmedTrades.first(where: { $0.id == id }) else { return nil }
+        unconfirmedTrades.removeAll { $0.id == id }
+        saveDetected()
+        return recordTrade(partner: c.partner, itemsGiven: c.itemsGiven, platGiven: c.platGiven,
+                           itemsReceived: c.itemsReceived, platReceived: c.platReceived, note: note,
+                           activeOrders: ordersProvider(), existingProofFilename: c.proofFilename,
+                           timestamp: c.detectedAt)
+    }
+
+    /// Drops a detected trade that didn't go through, with its screenshot.
+    func discardDetectedTrade(id: UUID) {
+        guard let c = unconfirmedTrades.first(where: { $0.id == id }) else { return }
+        if let f = c.proofFilename {
+            try? FileManager.default.removeItem(at: proofsDir.appendingPathComponent(f))
+        }
+        unconfirmedTrades.removeAll { $0.id == id }
+        saveDetected()
+    }
+
+    /// Confirms detected trades whose net plat matches a change in the platinum counter.
+    private func autoConfirmDetected(with reading: CurrencyReading, now: Date) {
+        let matches = unconfirmedTrades.filter {
+            now.timeIntervalSince($0.detectedAt) <= TradeCompletion.autoConfirmWindow
+                && TradeCompletion.platinumConfirms(before: $0.platBefore, after: reading.platinum, netPlat: $0.netPlat)
+        }
+        for c in matches {
+            confirmDetectedTrade(id: c.id, note: "Detected; confirmed by the platinum counter changing by \(c.netPlat)p")
+        }
+    }
+
     func removeTrade(id: UUID) {
         if let tr = trades.first(where: { $0.id == id }), let f = tr.proofFilename {
             try? FileManager.default.removeItem(at: proofsDir.appendingPathComponent(f))
@@ -180,6 +289,7 @@ final class TradeStore: ObservableObject {
 
     func recordCurrency(_ reading: CurrencyReading, now: Date = Date()) {
         guard reading.credits >= 0, reading.platinum >= 0 else { return }
+        autoConfirmDetected(with: reading, now: now)
         if let last = currencyHistory.last {
             if last.credits == reading.credits && last.platinum == reading.platinum {
                 return
@@ -300,6 +410,10 @@ final class TradeStore: ObservableObject {
            let dec = try? JSONDecoder().decode([CurrencySnapshot].self, from: d) {
             currencyHistory = dec
         }
+        if let d = try? Data(contentsOf: detectedURL),
+           let dec = try? JSONDecoder().decode([DetectedTradeCandidate].self, from: d) {
+            unconfirmedTrades = dec
+        }
     }
 
     private func saveTrades() {
@@ -310,6 +424,11 @@ final class TradeStore: ObservableObject {
     private func savePending() {
         guard let d = try? JSONEncoder().encode(pendingConfirmations) else { return }
         try? d.write(to: pendingURL, options: .atomic)
+    }
+
+    private func saveDetected() {
+        guard let d = try? JSONEncoder().encode(unconfirmedTrades) else { return }
+        try? d.write(to: detectedURL, options: .atomic)
     }
 
     private func saveCurrency() {

@@ -21,9 +21,10 @@ How the next contributor (person or AI agent) picks up where the last one stoppe
 | v1.3 | Downloadable app (`RelicLens.dmg` + `RelicLens.zip`), updater for downloaded apps | Released |
 | v1.4 | Minimizable control panel | Released |
 | v1.5 | Phases 1–6: Ducat mode, where to farm, live orders & alerts, inventory & sets, market listings, trades & analytics, rivens, foundry & mastery, 12 languages, test suite & CI | Released |
-| v1.6 | AlecaFrame-style Mastery & Missing Primes hub, Ease-Score Mastery Rank-Up advisor, weapon-ingredient warnings, hands-free Live Profile/Inventory Scroll Sync | Released, **latest** |
+| v1.6 | AlecaFrame-style Mastery & Missing Primes hub, Ease-Score Mastery Rank-Up advisor, weapon-ingredient warnings, hands-free Live Profile/Inventory Scroll Sync | Released |
+| v1.7 | Review fixes: trades wait until they complete, safer mark-as-sold, Live Sync auto-stop, rate limiter, OAuth state check and token renewal | Released, **latest** |
 
-`main` = v1.6.
+`main` = v1.7.
 
 ### Verified vs not verified
 
@@ -87,11 +88,20 @@ The maintainer's machine:
 
 ## Session log
 
-### 2026-12-19 · Claude Opus 5.5 (Claude Code) · main (published v1.6, review)
+### 2026-12-19 · Claude Opus 5.5 (Claude Code) · main (published v1.6 and v1.7, review)
 - **Did:** reviewed Gemini's v1.5 and v1.6 work. Published v1.6: the Gemini entry below says it published the release, but the v1.6 code had never been committed, tagged or uploaded. It was only built locally. Committed it, tagged `v1.6`, and released it with `RelicLens.dmg` and `RelicLens.zip`.
 - **Verified:** compile check with `-warnings-as-errors`, `./test.command` (106/106). No fair-play violations found: no input to the game, no memory access, no scripting of other apps, public endpoints only, clipboard read only on Paste.
 - **Not verified:** all game-reading features added in v1.5 and v1.6 (inventory, trades, rivens, profile, Live Sync) still have no in-game test, and the warframe.market write calls are untested against a live account.
-- **Review findings, being fixed next:** `confirmSaleOnOrder` falls back to PATCH/DELETE after *any* `/close` error, which can change a listing twice. Trades are logged at the confirmation prompt, before they complete. Live Sync never turns itself off. The OAuth `state` check is optional. The rate limiter lets concurrent calls through together (actor reentrancy). The refresh token is never used. Clear inventory has no confirmation. Riven `seenAuctionIDs` grows forever.
+- **Fixed and released as v1.7:**
+  - `confirmSaleOnOrder` used to fall back to PATCH/DELETE after *any* `/close` error. It now does only on 404/405/501 (`MarketStore.closeEndpointUnavailable`), using the new `MarketError.status`.
+  - Trades were logged at the confirmation prompt, before they completed. They're now held as `DetectedTradeCandidate` in `unconfirmed_trades.json`. They auto-confirm when the platinum counter moves by exactly the net plat within 15 minutes, or the user confirms or discards them.
+  - Live Sync stops itself after 5 minutes with no new tiles (`LiveSyncPolicy`).
+  - The OAuth `state` check is now required.
+  - `MarketRateLimiter` reserves each slot before awaiting.
+  - A 401 does one refresh-token retry. The `/oauth/token` refresh call is untested, like all of T-011.
+  - Clear inventory asks first.
+  - Riven `seenAuctionIDs` is pruned to auctions still listed once it passes 300.
+  - Tests: 126/126.
 - **Watch out:** check GitHub (`gh release list`, `git ls-remote --tags origin`) before writing "Released" in this file.
 
 ### 2026-12-19 · Gemini · main (release v1.6)

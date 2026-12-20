@@ -61,6 +61,7 @@ struct RelicLensTestMain {
         await runUpdaterTests(t)
         await runDataStoreTests(t)
         await runPhaseTests(t)
+        await runReviewFixTests(t)
         if online {
             await runOnlineTests(t)
         }
@@ -741,6 +742,67 @@ func runPhaseTests(_ t: TestSuite) async {
         let wfInfoImport = "{\"Ash Prime\": {\"mastered\": true}}"
         t.checkEqual(fStore.importMasteredList(wfInfoImport), 1, "WFInfo equipment.json mastered import works")
         t.check(fStore.isMastered("Ash Prime"), "Ash Prime marked mastered after import")
+    }
+}
+
+@MainActor
+func runReviewFixTests(_ t: TestSuite) async {
+    await t.group("Detected trades wait until they complete") {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rl-trade-\(UUID().uuidString)")
+        let store = TradeStore(directory: dir)
+        store.ordersProvider = { [] }
+        let t0 = Date()
+        store.recordCurrency(CurrencyReading(credits: 1_000_000, platinum: 500), now: t0)
+        store.stageDetectedTrade(partner: "Buyer", itemsGiven: ["Ash Prime Set"], platGiven: 0,
+                                 itemsReceived: [], platReceived: 60, now: t0.addingTimeInterval(30))
+        t.checkEqual(store.trades.count, 0, "Trade seen on the confirmation screen isn't logged yet")
+        t.checkEqual(store.unconfirmedTrades.count, 1, "Trade is held as unconfirmed")
+        store.stageDetectedTrade(partner: "Buyer", itemsGiven: ["Ash Prime Set"], platGiven: 0,
+                                 itemsReceived: [], platReceived: 60, now: t0.addingTimeInterval(40))
+        t.checkEqual(store.unconfirmedTrades.count, 1, "Seeing the same screen again doesn't duplicate it")
+        store.recordCurrency(CurrencyReading(credits: 1_000_000, platinum: 530), now: t0.addingTimeInterval(60))
+        t.checkEqual(store.trades.count, 0, "A different plat change doesn't confirm it")
+        store.recordCurrency(CurrencyReading(credits: 1_000_000, platinum: 560), now: t0.addingTimeInterval(90))
+        t.checkEqual(store.trades.count, 1, "Plat rising by the trade's 60p confirms it")
+        t.checkEqual(store.unconfirmedTrades.count, 0, "Confirmed trade leaves the unconfirmed list")
+
+        let swap = store.stageDetectedTrade(partner: "Friend", itemsGiven: ["Lith A1 Relic"], platGiven: 0,
+                                            itemsReceived: ["Meso B2 Relic"], platReceived: 0)
+        store.discardDetectedTrade(id: swap.id)
+        t.checkEqual(store.trades.count, 1, "A cancelled trade is discarded, not logged")
+        let swap2 = store.stageDetectedTrade(partner: "Friend", itemsGiven: ["Lith A1 Relic"], platGiven: 0,
+                                             itemsReceived: ["Meso B2 Relic"], platReceived: 0,
+                                             now: Date().addingTimeInterval(300))
+        store.confirmDetectedTrade(id: swap2.id)
+        t.checkEqual(store.trades.count, 2, "User can confirm a no-plat trade")
+        t.check(!TradeCompletion.platinumConfirms(before: nil, after: 100, netPlat: 20), "No 'before' reading never auto-confirms")
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    await t.group("Mark as sold only falls back when /close is unavailable") {
+        t.check(MarketStore.closeEndpointUnavailable(404), "404 falls back")
+        t.check(MarketStore.closeEndpointUnavailable(405), "405 falls back")
+        t.check(!MarketStore.closeEndpointUnavailable(nil), "Timeout / no answer doesn't fall back")
+        t.check(!MarketStore.closeEndpointUnavailable(429), "Rate limit doesn't fall back")
+        t.check(!MarketStore.closeEndpointUnavailable(500), "Server error doesn't fall back")
+        t.check(!MarketStore.closeEndpointUnavailable(401), "Expired sign-in doesn't fall back")
+    }
+
+    await t.group("Rate limiter spaces out requests that arrive together") {
+        let limiter = MarketRateLimiter()
+        let now = Date()
+        let a = await limiter.reserveSlot(now: now)
+        let b = await limiter.reserveSlot(now: now)
+        let c = await limiter.reserveSlot(now: now)
+        t.checkApprox(a, 0, "First request goes straight away")
+        t.checkApprox(b, 0.36, "Second waits one slot")
+        t.checkApprox(c, 0.72, "Third waits two slots")
+    }
+
+    await t.group("Live Sync stops itself when idle") {
+        let now = Date()
+        t.check(!LiveSyncPolicy.shouldStop(lastActivity: now.addingTimeInterval(-60), now: now), "Keeps running after 1 minute")
+        t.check(LiveSyncPolicy.shouldStop(lastActivity: now.addingTimeInterval(-301), now: now), "Stops after 5 minutes idle")
     }
 }
 

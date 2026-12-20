@@ -305,3 +305,13 @@ final class InventoryStore: ObservableObject {
         try? d.write(to: picksURL, options: .atomic)
     }
 }
+
+/// Live Sync runs a full text read about once a second, so it turns itself off when it's left
+/// on with nothing new to read (fair-play rule 5: light on the game).
+enum LiveSyncPolicy {
+    static let idleLimit: TimeInterval = 5 * 60
+
+    static func shouldStop(lastActivity: Date, now: Date) -> Bool {
+        now.timeIntervalSince(lastActivity) >= idleLimit
+    }
+}

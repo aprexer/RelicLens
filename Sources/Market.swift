@@ -12,23 +12,24 @@ actor MarketRateLimiter {
     static let shared = MarketRateLimiter()
 
     private let minInterval: TimeInterval = 0.36
-    private var lastRequestTime: Date = .distantPast
+    private var nextSlot: Date = .distantPast
     private var backoffUntil: Date = .distantPast
     private var consecutive429s = 0
 
+    /// Waits for this caller's turn. The slot is reserved before any `await`, so callers that
+    /// arrive together (the actor is reentrant across `sleep`) are spaced out, not sent at once.
     func acquire() async {
-        let now = Date()
-        if backoffUntil > now {
-            let wait = backoffUntil.timeIntervalSince(now)
+        let wait = reserveSlot(now: Date())
+        if wait > 0 {
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
         }
-        let afterBackoff = Date()
-        let elapsed = afterBackoff.timeIntervalSince(lastRequestTime)
-        if elapsed < minInterval {
-            let wait = minInterval - elapsed
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-        }
-        lastRequestTime = Date()
+    }
+
+    /// Reserves the next free request slot and returns how long to wait for it.
+    func reserveSlot(now: Date) -> TimeInterval {
+        let start = max(now, backoffUntil, nextSlot)
+        nextSlot = start.addingTimeInterval(minInterval)
+        return start.timeIntervalSince(now)
     }
 
     func recordStatus(_ code: Int, retryAfterHeader: String?) {
@@ -47,7 +48,9 @@ actor MarketRateLimiter {
 
 struct MarketError: LocalizedError, Equatable {
     let message: String
-    init(_ message: String) { self.message = message }
+    /// The HTTP status warframe.market answered with, when there was an answer.
+    let status: Int?
+    init(_ message: String, status: Int? = nil) { self.message = message; self.status = status }
     var errorDescription: String? { message }
 }
 
@@ -457,12 +460,19 @@ final class MarketStore: ObservableObject {
         return OAuthPKCE.authorizeURL(clientID: cid, redirectURI: Self.redirectURI, challenge: ch)
     }
 
+    /// Called from the `reliclens://` callback; shows any failure in the Market tab.
+    func finishOAuthCallback(code: String, state: String?) async {
+        do { try await completeOAuth(code: code, state: state) }
+        catch { authStatus = error.localizedDescription }
+    }
+
     func completeOAuth(code: String, state: String?) async throws {
         guard let ch = pendingPKCE else {
             throw MarketError("No OAuth sign-in is in progress.")
         }
-        if let state, state != ch.state {
-            throw MarketError("OAuth state mismatch. Please start sign-in again.")
+        guard let state, state == ch.state else {
+            pendingPKCE = nil
+            throw MarketError("This sign-in link didn't come from RelicLens. Please start sign-in again.")
         }
         let cid = oauthClientID.trimmingCharacters(in: .whitespacesAndNewlines)
         let body: [String: Any] = [
@@ -612,6 +622,12 @@ final class MarketStore: ObservableObject {
         myOrders.removeAll { $0.id == id }
     }
 
+    /// True only when warframe.market said the `/close` endpoint doesn't exist or isn't allowed.
+    nonisolated static func closeEndpointUnavailable(_ status: Int?) -> Bool {
+        guard let status else { return false }
+        return status == 404 || status == 405 || status == 501
+    }
+
     /// Closes/decrements an order after the user explicitly confirms a sale.
     func confirmSaleOnOrder(id: String, soldQuantity: Int = 1) async throws {
         guard isSignedIn else { throw MarketError("Sign in to warframe.market first.") }
@@ -622,8 +638,10 @@ final class MarketStore: ObservableObject {
         do {
             _ = try await request(path: "/order/\(id)/close", method: "POST",
                                   jsonBody: ["quantity": qty], authenticated: true)
-        } catch {
-            // Fallback if `/close` isn't enabled for third-party tokens: decrement or delete.
+        } catch let err as MarketError where Self.closeEndpointUnavailable(err.status) {
+            // `/close` isn't available for this token: decrement or delete instead. Any other
+            // failure (timeout, 429, 5xx) may have closed the order already, so it's rethrown
+            // rather than changing the listing a second time.
             let remaining = existing.quantity - qty
             if remaining > 0 {
                 _ = try await request(path: "/order/\(id)", method: "PATCH",
@@ -639,7 +657,8 @@ final class MarketStore: ObservableObject {
     // MARK: Networking
 
     private func request(path: String, method: String = "GET",
-                         jsonBody: [String: Any]? = nil, authenticated: Bool) async throws -> Data {
+                         jsonBody: [String: Any]? = nil, authenticated: Bool,
+                         allowRefresh: Bool = true) async throws -> Data {
         guard let url = URL(string: baseURL + path) else {
             throw MarketError("Invalid warframe.market URL.")
         }
@@ -671,19 +690,47 @@ final class MarketStore: ObservableObject {
         await MarketRateLimiter.shared.recordStatus(code, retryAfterHeader: http?.value(forHTTPHeaderField: "Retry-After"))
 
         if code == 429 {
-            throw MarketError("warframe.market rate limit reached. Backing off automatically — try again shortly.")
+            throw MarketError("warframe.market rate limit reached. Backing off automatically — try again shortly.", status: code)
         }
         if code == 401 {
-            throw MarketError("warframe.market rejected the token (401 Unauthorized). Sign in again.")
+            if authenticated, allowRefresh, await refreshAccessToken() {
+                return try await request(path: path, method: method, jsonBody: jsonBody,
+                                         authenticated: true, allowRefresh: false)
+            }
+            throw MarketError("warframe.market rejected the token (401 Unauthorized). Sign in again.", status: code)
         }
         guard (200..<300).contains(code) else {
             if let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                let err = root["error"] {
-                throw MarketError("warframe.market error (\(code)): \(err)")
+                throw MarketError("warframe.market error (\(code)): \(err)", status: code)
             }
-            throw MarketError("warframe.market answered with HTTP \(code).")
+            throw MarketError("warframe.market answered with HTTP \(code).", status: code)
         }
         return data
+    }
+
+    /// Swaps the stored OAuth refresh token for a new access token. Pasted tokens have no
+    /// refresh token, so this does nothing for them.
+    private func refreshAccessToken() async -> Bool {
+        let cid = oauthClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cid.isEmpty, let refresh = secrets.load(account: Self.refreshAccount), !refresh.isEmpty else {
+            return false
+        }
+        let body: [String: Any] = ["grant_type": "refresh_token", "client_id": cid, "refresh_token": refresh]
+        guard let data = try? await request(path: "/oauth/token", method: "POST", jsonBody: body,
+                                            authenticated: false, allowRefresh: false),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return false
+        }
+        let payload = (root["data"] as? [String: Any]) ?? root
+        guard let access = (payload["access_token"] as? String) ?? (payload["accessToken"] as? String) else {
+            return false
+        }
+        _ = secrets.save(account: Self.accessAccount, secret: access)
+        if let newRefresh = (payload["refresh_token"] as? String) ?? (payload["refreshToken"] as? String) {
+            _ = secrets.save(account: Self.refreshAccount, secret: newRefresh)
+        }
+        return true
     }
 }
 

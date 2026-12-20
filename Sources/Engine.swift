@@ -151,6 +151,10 @@ final class LiveScanner {
     private var lastThumb: [UInt8] = []
     private var lastTradeLoggedAt: Date = .distantPast
     private(set) var active = false
+    /// Last time Live Sync saw a changed screen with items on it.
+    private var lastSyncActivity = Date()
+
+    func markSyncActivity(_ now: Date = Date()) { lastSyncActivity = now }
 
     func start() {
         guard loop == nil else { return }
@@ -179,6 +183,11 @@ final class LiveScanner {
         let syncMode = e.liveSyncMode
 
         if syncMode != .off {
+            if LiveSyncPolicy.shouldStop(lastActivity: lastSyncActivity, now: Date()) {
+                e.liveSyncMode = .off
+                e.liveSyncStatus = "Live Sync turned itself off after 5 minutes with nothing new to read."
+                return
+            }
             guard !e.isScanning, Engine.isWarframeFrontmost() else { return }
             guard let cap = try? await Capturer.capture(windowOnly: true) else { return }
             let thumb = Thumb.make(cap.image)
@@ -291,6 +300,7 @@ final class LiveScanner {
             if let h = parsed.header {
                 foundry.applyProfileHeader(h)
             }
+            if !parsed.items.isEmpty || parsed.header != nil { markSyncActivity() }
             let newlyAdded = foundry.applyProfileScan(parsed.items, markAllVisibleAsMastered: markAll)
             let prog = foundry.progress(using: DataStore.shared)
             let msg = "LIVE PROFILE SYNC: \(prog.masteredCount) Mastered (\(prog.rankLabel)) · saw \(parsed.items.count) tiles (+\(newlyAdded) new) — scroll in Warframe"
@@ -311,6 +321,7 @@ final class LiveScanner {
                 return (grid, rels)
             }.value
 
+            if !parsed.items.isEmpty || !parsed.relics.isEmpty { markSyncActivity() }
             if !parsed.items.isEmpty {
                 InventoryStore.shared.applyScannedPage(parsed.items, replaceExisting: false)
             }
@@ -397,6 +408,7 @@ final class Engine: ObservableObject {
     @Published var liveSyncMode: LiveSyncMode = .off {
         didSet {
             LiveScanner.shared.refresh()
+            LiveScanner.shared.markSyncActivity()
             if liveSyncMode == .off {
                 liveSyncStatus = ""
                 OverlayController.shared.hideSyncHUD()
@@ -566,16 +578,17 @@ final class Engine: ObservableObject {
         }
     }
 
+    /// The confirmation screen appears before the trade completes (either side can still
+    /// cancel), so the trade is only held here. TradeStore records it once the platinum
+    /// counter confirms it, or the user confirms it in the Trades tab.
     func handleDetectedTrade(_ tr: DetectedTrade, proofImage: CGImage?) {
-        TradeStore.shared.recordTrade(partner: tr.partner ?? "Unknown",
-                                      itemsGiven: tr.itemsOffered,
-                                      platGiven: tr.platOffered,
-                                      itemsReceived: tr.itemsReceived,
-                                      platReceived: tr.platReceived,
-                                      note: "Detected from trade confirmation screen",
-                                      proofImage: proofImage,
-                                      keepProof: keepTradeProofs,
-                                      activeOrders: MarketStore.shared.myOrders)
+        TradeStore.shared.stageDetectedTrade(partner: tr.partner ?? "Unknown",
+                                             itemsGiven: tr.itemsOffered,
+                                             platGiven: tr.platOffered,
+                                             itemsReceived: tr.itemsReceived,
+                                             platReceived: tr.platReceived,
+                                             proofImage: proofImage,
+                                             keepProof: keepTradeProofs)
     }
 
     // MARK: Explicit Screen Scans (Inventory, Profile Mastery, Rivens, Trades)

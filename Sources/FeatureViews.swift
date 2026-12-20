@@ -56,6 +56,7 @@ private struct InventoryGridTab: View {
     @State private var query = ""
     @State private var addItemQuery = ""
     @State private var statusBanner: String?
+    @State private var confirmClearInventory = false
 
     private var ownedRows: [(name: String, count: Int, plat: Double, ducats: Int, vaulted: Bool)] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -92,7 +93,13 @@ private struct InventoryGridTab: View {
                     }
                 }
                 if !inventory.counts.isEmpty {
-                    Button("Clear", role: .destructive) { inventory.clearAll() }
+                    Button("Clear", role: .destructive) { confirmClearInventory = true }
+                        .confirmationDialog("Clear your whole scanned inventory?",
+                                            isPresented: $confirmClearInventory) {
+                            Button("Clear Inventory", role: .destructive) { inventory.clearAll() }
+                        } message: {
+                            Text("This removes every scanned item and count. Copy CSV first if you want a backup.")
+                        }
                 }
             }
 
@@ -595,6 +602,12 @@ private struct MyOrderRow: View {
 
 // MARK: - Phase 4: Trades, Confirmations, Currency History & Free Analytics
 
+private func tradeSide(_ items: [String], _ plat: Int) -> String {
+    var parts = items
+    if plat > 0 { parts.append("\(plat)p") }
+    return parts.isEmpty ? "nothing" : parts.joined(separator: ", ")
+}
+
 struct TradesAndStatsView: View {
     @EnvironmentObject var engine: Engine
     @ObservedObject private var trades = TradeStore.shared
@@ -605,6 +618,34 @@ struct TradesAndStatsView: View {
     var body: some View {
         let stats = trades.analytics()
         VStack(alignment: .leading, spacing: 10) {
+            // Trades seen on the confirmation screen, not yet known to have completed.
+            if !trades.unconfirmedTrades.isEmpty {
+                GroupBox("Did these trades go through?") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(trades.unconfirmedTrades) { c in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("With **\(c.partner)**: gave \(tradeSide(c.itemsGiven, c.platGiven)), got \(tradeSide(c.itemsReceived, c.platReceived))")
+                                        .font(.callout)
+                                    Text(c.netPlat != 0
+                                         ? "Seen \(c.detectedAt.formatted(date: .omitted, time: .shortened)). Confirms by itself if your platinum changes by \(c.netPlat > 0 ? "+" : "")\(c.netPlat)p."
+                                         : "Seen \(c.detectedAt.formatted(date: .omitted, time: .shortened)). No plat involved, so please confirm it yourself.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("It went through") { trades.confirmDetectedTrade(id: c.id) }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                Button("Cancelled") { trades.discardDetectedTrade(id: c.id) }
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+                    .padding(4)
+                }
+            }
+
             // Pending Listing Confirmations (Rule 4 / D-006)
             if !trades.pendingConfirmations.isEmpty {
                 GroupBox("Confirm warframe.market listing updates after sale") {
